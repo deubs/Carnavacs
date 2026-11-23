@@ -1,9 +1,12 @@
+using System.Data.Common;
 using System.Diagnostics;
-using System.IO;
+using Carnavacs.Api.Controllers.Helpers;
 using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure;
 using Dapper;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Carnavacs.Api.Controllers
@@ -22,20 +25,30 @@ namespace Carnavacs.Api.Controllers
             _logger = logger;
         }
 
+        /// <summary>
+        /// Anonymous callers get the status only (enough for a load balancer or a ping).
+        /// Callers with a valid API key also get system and database metrics.
+        /// </summary>
         [HttpGet]
+        [AllowAnonymous]
         [EndpointName("Health")]
         [EndpointSummary("Health check with system metrics")]
         public async Task<ApiResponse<HealthReport>> Get()
         {
+            var database = await CheckDatabaseAsync();
             var report = new HealthReport
             {
+                Status = database.Connected ? "healthy" : "degraded",
                 Timestamp = DateTime.UtcNow.ToString("o"),
-                UptimeSeconds = (long)(DateTime.UtcNow - _startTime).TotalSeconds,
-                System = GetSystemInfo(),
-                Database = await CheckDatabaseAsync()
             };
 
-            report.Status = report.Database.Connected ? "healthy" : "degraded";
+            var auth = await HttpContext.AuthenticateAsync(ApiKeyDefaults.Scheme);
+            if (auth.Succeeded)
+            {
+                report.UptimeSeconds = (long)(DateTime.UtcNow - _startTime).TotalSeconds;
+                report.System = await GetSystemInfoAsync();
+                report.Database = database;
+            }
 
             return new ApiResponse<HealthReport>
             {
@@ -44,14 +57,14 @@ namespace Carnavacs.Api.Controllers
             };
         }
 
-        private SystemInfo GetSystemInfo()
+        private static async Task<SystemInfo> GetSystemInfoAsync()
         {
             var process = Process.GetCurrentProcess();
 
             // CPU: sample over ~100ms
             var startCpu = process.TotalProcessorTime;
             var startTime = DateTime.UtcNow;
-            Thread.Sleep(100);
+            await Task.Delay(100);
             process.Refresh();
             var endCpu = process.TotalProcessorTime;
             var endTime = DateTime.UtcNow;
@@ -67,7 +80,7 @@ namespace Carnavacs.Api.Controllers
 
             // Disk
             var appPath = AppContext.BaseDirectory;
-            var driveRoot = Path.GetPathRoot(appPath) ?? "C:\\";
+            var driveRoot = Path.GetPathRoot(appPath) ?? "/";
             var drive = new DriveInfo(driveRoot);
             var diskPercent = 100.0 - ((double)drive.AvailableFreeSpace / drive.TotalSize * 100);
             var diskFreeMb = drive.AvailableFreeSpace / (1024 * 1024);
@@ -90,7 +103,10 @@ namespace Carnavacs.Api.Controllers
             try
             {
                 using var conn = _dbContext.CreateConnection();
-                conn.Open();
+                if (conn is DbConnection dbConn)
+                    await dbConn.OpenAsync();
+                else
+                    conn.Open();
                 await conn.QuerySingleAsync<int>("SELECT 1");
                 sw.Stop();
                 return new DatabaseInfo { Connected = true, ResponseTimeMs = (int)sw.ElapsedMilliseconds };

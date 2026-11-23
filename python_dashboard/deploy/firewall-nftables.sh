@@ -27,11 +27,10 @@ sudo nft add rule inet filter input tcp dport 22 accept
 # Allow HTTP and HTTPS
 sudo nft add rule inet filter input tcp dport { 80, 443 } accept
 
-# Allow dashboard port (optional, if not using nginx reverse proxy)
-sudo nft add rule inet filter input tcp dport 5000 accept
+# Port 5000 stays closed: the app listens on 127.0.0.1 and is reached through nginx only.
 
 # Save rules
-sudo nft list ruleset > /etc/nftables.conf
+sudo nft list ruleset | sudo tee /etc/nftables.conf > /dev/null
 
 # Enable nftables service
 sudo systemctl enable nftables

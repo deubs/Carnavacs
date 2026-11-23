@@ -1,4 +1,4 @@
-﻿using Carnavacs.Api.Domain.Entities;
+using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
 using Dapper;
 using System.Data;
@@ -33,14 +33,43 @@ namespace Carnavacs.Api.Infrastructure
             throw new NotImplementedException();
         }
 
-        public async Task<User> GetByUsernameAsync(string username)
+        public async Task<User?> GetByUsernameAsync(string username)
         {
-            var sql = @"SELECT [Id], [Username] AS UserName, [FirstName] + ' ' + [LastName] AS Name,
-                         [Email], [Password]
-                         FROM [Usuarios] (NOLOCK)
+            var sql = @"SELECT [Id], [Username] AS UserName,
+                               LTRIM(RTRIM(ISNULL([FirstName], '') + ' ' + ISNULL([LastName], ''))) AS Name,
+                               [Email], [Password], [IsApproved], [IsLockedOut], [IsDelete],
+                               [FailedPasswordAttemptCount], [FailedPasswordAttemptWindowStart]
+                         FROM [Usuarios]
                          WHERE [Username] = @Username";
-            var result = await Connection.QuerySingleOrDefaultAsync<User>(sql, new { Username = username }, Transaction);
-            return result;
+            // Usernames are not declared unique in the schema: never pick one of several rows.
+            var rows = (await Connection.QueryAsync<User>(sql, new { Username = username }, Transaction)).ToList();
+            return rows.Count == 1 ? rows[0] : null;
+        }
+
+        public async Task RegisterFailedLoginAsync(int userId, DateTime now, TimeSpan window)
+        {
+            // One statement: restart the window when it has expired, otherwise add one.
+            var sql = @"UPDATE [Usuarios]
+                        SET [FailedPasswordAttemptCount] =
+                                CASE WHEN [FailedPasswordAttemptWindowStart] IS NULL
+                                       OR [FailedPasswordAttemptWindowStart] < @windowStart
+                                     THEN 1 ELSE ISNULL([FailedPasswordAttemptCount], 0) + 1 END,
+                            [FailedPasswordAttemptWindowStart] =
+                                CASE WHEN [FailedPasswordAttemptWindowStart] IS NULL
+                                       OR [FailedPasswordAttemptWindowStart] < @windowStart
+                                     THEN @now ELSE [FailedPasswordAttemptWindowStart] END
+                        WHERE [Id] = @userId";
+            await Connection.ExecuteAsync(sql, new { userId, now, windowStart = now - window }, Transaction);
+        }
+
+        public async Task RegisterSuccessfulLoginAsync(int userId, DateTime now)
+        {
+            var sql = @"UPDATE [Usuarios]
+                        SET [FailedPasswordAttemptCount] = 0,
+                            [FailedPasswordAttemptWindowStart] = NULL,
+                            [LastLoginDate] = @now
+                        WHERE [Id] = @userId";
+            await Connection.ExecuteAsync(sql, new { userId, now }, Transaction);
         }
 
         public async Task<IEnumerable<string>> GetRolesByUserIdAsync(int userId)

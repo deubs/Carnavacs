@@ -52,7 +52,7 @@ Run the API as a standalone Windows Service (alternative to IIS).
 
 - Windows Server 2019 or later
 - Administrator access
-- .NET 9.0 ASP.NET Core Runtime (Hosting Bundle)
+- .NET 10 ASP.NET Core Runtime (Hosting Bundle)
 - SQL Server (or connection to existing SQL Server)
 
 ## Quick Start
@@ -69,7 +69,7 @@ cd C:\path\to\api
 
 This will:
 - Install IIS and required features
-- Check for .NET 9.0 Runtime
+- Check for .NET Runtime
 - Configure Windows Firewall
 - Create deployment directories
 
@@ -82,18 +82,16 @@ Copy-Item appsettings.json.sample appsettings.json
 notepad appsettings.json
 ```
 
-**Required Configuration:**
+**Required Configuration:** every section in `appsettings.json.sample`. The API refuses to
+start and names the missing setting. Use a dedicated SQL login, not `sa`. Keys: 32+ random characters.
 
 ```json
 {
   "ConnectionStrings": {
-    "Carnaval": "Server=YOUR_SQL_SERVER;Database=Carnaval;User Id=sa;Password=YOUR_PASSWORD;TrustServerCertificate=true"
+    "Carnaval": "Server=YOUR_SQL_SERVER;Database=Carnaval;User Id=carnaval_api;Password=...;TrustServerCertificate=true"
   },
-  "SecretKeys": {
-    "ApiKey": "your-secure-api-key-here",
-    "ApiKeySecondary": "backup-key-1,backup-key-2",
-    "UseSecondaryKey": true
-  },
+  "ApiKeys": { "dashboard": "...", "turnstiles": "..." },
+  "Auth": { "AllowedRoles": [ "..." ] },
   "Serilog": {
     "WriteTo": [
       {
@@ -120,8 +118,8 @@ notepad appsettings.json
 ### 4. Verify Deployment
 
 Open a browser and navigate to:
-- Swagger UI: `http://localhost/swagger` or `http://YOUR_SERVER_IP/swagger`
-- Health check: `http://localhost/health`
+- Health check: `http://localhost/api/Health` (status only without an API key)
+- API docs (Scalar) are only served when `ASPNETCORE_ENVIRONMENT=Development`
 
 ## Deployment Script Options
 
@@ -269,7 +267,7 @@ Restart-Service -Name "CarnavalAPI"
 1. **Check .NET Runtime**:
    ```powershell
    dotnet --list-runtimes
-   # Should show: Microsoft.AspNetCore.App 9.0.x
+   # Should show: Microsoft.AspNetCore.App 10.0.x
    ```
 
 2. **Check Event Viewer**:

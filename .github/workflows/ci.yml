@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test
+        run: dotnet test api/Carnavacs.Api.sln
+      - name: Vulnerable packages
+        run: |
+          dotnet list api/Carnavacs.Api.csproj package --vulnerable --include-transitive | tee vuln.txt
+          ! grep -q "has the following vulnerable packages" vuln.txt
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -r python_dashboard/requirements-dev.txt structlog pip-audit
+      - name: Dashboard tests
+        run: python -m pytest python_dashboard/tests -q
+      - name: Firmware tests
+        run: python -m pytest firmware/tests -q
+      - name: Audit dashboard dependencies
+        run: pip-audit -r python_dashboard/requirements.txt
+
+  docker:
+    # Images are only built here, never pushed: they would be public like the repository.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dashboard image
+        run: docker build -t carnaval-dashboard:ci python_dashboard
+      - name: Build API image
+        run: docker build -t carnaval-api:ci api
+      - name: Dashboard image refuses to start without secrets
+        run: |
+          ! docker run --rm carnaval-dashboard:ci 2> err.txt
+          grep -q FLASK_SECRET_KEY err.txt
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan for committed secrets (new commits only)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

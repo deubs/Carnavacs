@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Serialization;
+using System.Text.Json.Serialization;
 
 namespace Carnavacs.Api.Domain.Entities
 {
@@ -39,6 +39,13 @@ namespace Carnavacs.Api.Domain.Entities
         /// </summary>
         [JsonIgnore]
         public string? TicketType { get; set; }
+
+        /// <summary>
+        /// True when the ticket was granted because its status was "enabled" (single use).
+        /// Such a grant only stands if this request is the one that burns the ticket.
+        /// </summary>
+        [JsonIgnore]
+        public bool GrantedByStatus { get; set; } = false;
 
         [JsonIgnore]
         public bool Persist => Exists && TicketStatus != TicketStatus.Voided && 

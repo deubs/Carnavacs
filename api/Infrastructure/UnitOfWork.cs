@@ -1,4 +1,4 @@
-﻿using Carnavacs.Api.Infrastructure.Interfaces;
+using Carnavacs.Api.Infrastructure.Interfaces;
 using Microsoft.Data.SqlClient;
 using System.Data;
 using System.Data.Common;
@@ -7,34 +7,53 @@ namespace Carnavacs.Api.Infrastructure
 {
     public class UnitOfWork : IUnitOfWork
     {
-        public IEventRepository _eventRepository;
-        public IGateRepository _gateRepository;
-        public ITicketRepository _ticketRepository;
-        public IUserRepository _userRepository;
+        private IEventRepository? _eventRepository;
+        private IGateRepository? _gateRepository;
+        private ITicketRepository? _ticketRepository;
+        private IUserRepository? _userRepository;
 
-        private IDbConnection _connection;
-        private IDbTransaction _transaction;
+        private readonly DapperContext _context;
+        private IDbConnection? _connection;
+        private IDbTransaction? _transaction;
         private bool _disposed;
         private readonly IQuentroApiClient? _quentroApiClient;
 
+        // The connection and transaction are opened on first repository use, not when the
+        // unit of work is created: requests that never touch the database (cached ticket
+        // answers, rejected calls) no longer hold a pooled connection and an open transaction.
         public UnitOfWork(DapperContext context, IQuentroApiClient? quentroApiClient = null)
         {
-            _connection = context.CreateConnection();
-            _connection.Open();
-            _transaction = _connection.BeginTransaction();
+            _context = context;
             _quentroApiClient = quentroApiClient;
         }
 
-        public IEventRepository Events => _eventRepository ?? (_eventRepository = new EventRepository(_transaction));
-   
-        public IGateRepository Gates => _gateRepository ?? (_gateRepository = new GateRepository(_transaction));
+        private IDbTransaction Transaction
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_connection == null)
+                {
+                    _connection = _context.CreateConnection();
+                    _connection.Open();
+                }
+                return _transaction ??= _connection.BeginTransaction();
+            }
+        }
 
-        public ITicketRepository Tickets => _ticketRepository ?? (_ticketRepository = new TicketRepository(_transaction, _quentroApiClient));
+        public IEventRepository Events => _eventRepository ??= new EventRepository(Transaction);
 
-        public IUserRepository Users => _userRepository ?? (_userRepository = new UserRepository(_transaction));
+        public IGateRepository Gates => _gateRepository ??= new GateRepository(Transaction);
+
+        public ITicketRepository Tickets => _ticketRepository ??= new TicketRepository(Transaction, _quentroApiClient);
+
+        public IUserRepository Users => _userRepository ??= new UserRepository(Transaction);
 
         public void Commit()
         {
+            // Nothing was read or written: nothing to commit.
+            if (_transaction == null)
+                return;
             try
             {
                 _transaction.Commit();
@@ -47,7 +66,8 @@ namespace Carnavacs.Api.Infrastructure
             finally
             {
                 _transaction.Dispose();
-                _transaction = _connection.BeginTransaction();
+                // The next repository access starts a new transaction on the same connection.
+                _transaction = null;
                 resetRepositories();
             }
         }

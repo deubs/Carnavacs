@@ -1,9 +1,7 @@
-﻿using Carnavacs.Api.Domain.Entities;
+using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
 using Dapper;
-using Microsoft.Extensions.Logging;
 using System.Data;
-using System.Text.RegularExpressions;
 
 namespace Carnavacs.Api.Infrastructure
 {
@@ -23,11 +21,11 @@ namespace Carnavacs.Api.Infrastructure
 
         public async Task<Event> GetByIdAsync(long id)
         {
-            var result = await Connection.QuerySingleAsync<Event>("SELECT * FROM [Eventos] (NOLOCK) WHERE [Id] = @Id", new { Id = id }, Transaction);
+            var result = await Connection.QuerySingleOrDefaultAsync<Event>("SELECT * FROM [Eventos] (NOLOCK) WHERE [Id] = @Id", new { Id = id }, Transaction);
             return result;
         }
 
-        public async Task<Event> GetCurrentAsync()
+        public async Task<Event?> GetCurrentAsync()
         {
             // Get current event from the current enabled Espectaculos (show/edition)
             var query = @"SELECT TOP 1 ev.* 
@@ -37,13 +35,15 @@ namespace Carnavacs.Api.Infrastructure
                             AND e.habilitado = 1 
                             AND ev.FechaFin > @dt 
                           ORDER BY ev.Fecha";
-            var result = await Connection.QuerySingleAsync<Event>(query, new { dt = DateTime.Now }, Transaction);
+            var result = await Connection.QueryFirstOrDefaultAsync<Event>(query, new { dt = DateTime.Now }, Transaction);
             return result;
         }
 
         public async Task<List<Sector>> GetBySectorAsync(int? eventId)
         {
-            Event ev = await this.GetEventByIdAsync(eventId);
+            Event? ev = await this.GetEventByIdAsync(eventId);
+            if (ev == null)
+                return new List<Sector>();
 
             // Legacy query for TicketekTickets + Ventas (old system)
             string legacySectorStat = @"SELECT SUBSTRING(section,1,charindex('F',section, 1)-1) Name, count(*) as Total,
@@ -103,7 +103,9 @@ namespace Carnavacs.Api.Infrastructure
         public async Task<EventStats> GetStatsAsync(int? eventId)
         {
             EventStats stats = new EventStats();
-            Event ev = await GetEventByIdAsync(eventId);
+            Event? ev = await GetEventByIdAsync(eventId);
+            if (ev == null)
+                return stats; // no current event: empty stats instead of an error
             stats.EventId = ev.Id;
 
             // Use date range from event start (Fecha) to event end (FechaFin)
@@ -163,9 +165,9 @@ namespace Carnavacs.Api.Infrastructure
             return stats;
         }
 
-        private async Task<Event> GetEventByIdAsync(int? eventId)
+        private async Task<Event?> GetEventByIdAsync(int? eventId)
         {
-            Event ev;
+            Event? ev;
             if (!eventId.HasValue)
             {
                 ev = await this.GetCurrentAsync();

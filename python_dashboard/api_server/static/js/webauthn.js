@@ -23,8 +23,17 @@ function showWebauthnToast(message, level) {
     var icon = level === 'success' ? '&#10003;' : '&#9888;';
     var toast = document.createElement('div');
     toast.className = 'toast ' + cls;
-    toast.innerHTML = '<span class="toast-icon">' + icon + '</span>' +
-        '<div class="toast-content"><span class="toast-message">' + message + '</span></div>';
+    var iconEl = document.createElement('span');
+    iconEl.className = 'toast-icon';
+    iconEl.innerHTML = icon; // fixed entity chosen above
+    var content = document.createElement('div');
+    content.className = 'toast-content';
+    var text = document.createElement('span');
+    text.className = 'toast-message';
+    text.textContent = message;
+    content.appendChild(text);
+    toast.appendChild(iconEl);
+    toast.appendChild(content);
     container.appendChild(toast);
     setTimeout(function() {
         toast.classList.add('toast-fade-out');

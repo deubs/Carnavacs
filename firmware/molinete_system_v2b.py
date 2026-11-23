@@ -13,7 +13,8 @@ import time
 import checklan
 from requests import post, exceptions, Session
 from datetime import datetime, date
-from apikeys import keys
+import uuid
+import device_config as cfg
 from evdev import InputDevice, categorize, ecodes, list_devices
 import platform
 from os import makedirs
@@ -47,8 +48,6 @@ BGM65 = False
 BJET = False
 # ORANGE PI ZERO 3 WIRING
 
-apiurlb = "https://boleteria.carnavaldelpais.com.ar/api/Ticket/Validate"
-apiurl = "http://192.168.40.100/Ticket/Validate"
 
 # threading_event = threading.Event()
 scancodes = {
@@ -110,35 +109,28 @@ class baseAccessSystem():
 
 
     def processResponse(self, response):
-        apistatus = response['success']
-        isValid = response['result']['isValid']
-        m1 = response['result']['m1']
-        m2 = response['result']['m2']
-        return {'apistatus': apistatus, 'code': isValid, 'm1': m1, 'm2': m2}
+        result = response.get('result') or {}
+        return {'apistatus': bool(response.get('success')) and bool(result),
+                'code': result.get('isValid') is True,
+                'm1': result.get('m1') or '', 'm2': result.get('m2') or ''}
 
 
-    def apicall(self, code):
-        apikey = keys['key1']
-        header = {
-            'X-API-Key': f'{apikey}',
-            'Content-Type': "application/json"
-        }
-        payload = {'code': code}
+    def apicall(self, code, request_id=None):
+        """Validate and burn. Retries of one scan must pass the same request_id.
+        Any failure returns apistatus False: the gate stays closed."""
+        headers = cfg.api_headers()
+        headers['X-Request-Id'] = request_id or uuid.uuid4().hex
         try:
-            response = post(apiurl, params=payload, headers=header, timeout=3)
+            response = post(cfg.API_VALIDATE_URL, params={'code': code}, headers=headers,
+                            timeout=cfg.API_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 return self.processResponse(response.json())
-            if response.status_code == 401:
-                print(response.status_code)
-            if response.status_code == 404:
-                print(response.status_code)
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'} 
+            print(f"API answered HTTP {response.status_code}")
         except exceptions.Timeout:
             print("The request timed out!")
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
         except Exception as e:
             print(e)
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}    
+        return {'apistatus': False, 'code': False, 'm1': 'FALLA DE SISTEMA', 'm2': 'REINTENTANDO'}
 
 class AccessSystem(baseAccessSystem):
     def __init__(self, 
@@ -284,6 +276,7 @@ class AccessSystem(baseAccessSystem):
         time.sleep(1)
         nthreads =  threading.enumerate()
         code = None
+        request_id = None
         while True:
             jet111data = None
             marked = False
@@ -320,7 +313,9 @@ class AccessSystem(baseAccessSystem):
             bfinalize_job = False
             if (code is not None):
                 pauseDevice.pauseDevice()
-                result = self.apicall(code)
+                if request_id is None:
+                    request_id = uuid.uuid4().hex
+                result = self.apicall(code, request_id)
                 self.logmessage('info', f'{code} - {dumps(result)}')
                 if result['apistatus'] == True:
                     self.lcd.lcd_string(result['m1'], l1)
@@ -348,12 +343,14 @@ class AccessSystem(baseAccessSystem):
                         
                 if bfinalize_job:
                     code = None
+                    request_id = None
                     pauseDevice.resumeDevice()
                 if fhandler is not None:
                     fhandler.write(ticket_string)
                     fhandler.flush()    
             else:
                 code = None
+                request_id = None
                 self.lcd.lcd_string("CARNAVAL 2015", l1)
                 self.lcd.lcd_string("NUEVO INGRESO", l2)
 

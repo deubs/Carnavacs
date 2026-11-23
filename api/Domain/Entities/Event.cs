@@ -1,4 +1,6 @@
-﻿namespace Carnavacs.Api.Domain.Entities
+using System.Text.Json.Serialization;
+
+namespace Carnavacs.Api.Domain.Entities
 {
     public class Event
     {
@@ -10,6 +12,7 @@
 
         public string ShowName { get; set; }
         public string? QuentroEventId { get; set; }
+        [JsonIgnore]
         public string? QuentroEventKey { get; set; }
     }
 }

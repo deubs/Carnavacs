@@ -1,134 +1,46 @@
-from requests import post, exceptions, Session
-from datetime import datetime
-keys = {'key1': 'ed5976ff-2a98-470a-b90e-bf945d25c5c9',
-'key2': '840c53ea-0467-4b52-b083-2de869d939a8',
-'key3': '2329db1e-95e8-4265-986e-d02114dbf5dc'}
+"""Manual check of the API from a turnstile: python3 apicall.py <code>  (read-only Verify)."""
+import sys
+import uuid
+from requests import post, exceptions
 
-apiurlb = "https://boleteria.carnavaldelpais.com.ar/api/Ticket/Validate"
-# apiurl = "https://api.carnavaldelpais.com.ar/Ticket/Validate"
-apiurlverify = "http://192.168.40.100/Ticket/Verify"
-apiurl = "http://192.168.40.100/Ticket/Validate"
+from device_config import API_VALIDATE_URL, API_VERIFY_URL, API_TIMEOUT_SECONDS, api_headers
+
+FAILED = {'apistatus': False, 'code': False, 'm1': 'ERROR', 'm2': 'SIN RESPUESTA'}
 
 
 def processResponse(response):
-    print(response)
-    apistatus = response['success']
-    m1 = response["result"]['m1']
-    m2 = response['result']['m2']
-    isValid = response['result']['isValid']
-    return {'apistatus': apistatus, 'code': isValid, 'm1': m1, 'm2': m2}
+    result = response.get('result') or {}
+    return {'apistatus': bool(response.get('success')) and bool(result),
+            'code': bool(result.get('isValid', False)),
+            'm1': result.get('m1') or '', 'm2': result.get('m2') or ''}
 
-def apicallSession(code):
-    apikey = keys['key1']
-    header = {
-        'X-API-Key': f'{apikey}',
-        'Content-Type': "application/json"
-    }
-    payload = {'code': code}
-    s = Session()
+
+def _call(url, code, request_id=None):
+    headers = api_headers()
+    if request_id:
+        headers['X-Request-Id'] = request_id
     try:
-        print(apiurl)
-        response = s.post(apiurl, params= payload, headers= header, timeout=1)
+        response = post(url, params={'code': code}, headers=headers, timeout=API_TIMEOUT_SECONDS)
         if response.status_code == 200:
-            result = processResponse(response.json())
-            return result
-        elif response.status_code == 401:
-            print(response.status_code)
-        elif response.status_code == 404:
-            print(response.status_code)
-        else:
-            print('no response')
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+            return processResponse(response.json())
+        print(f"API answered HTTP {response.status_code}")
     except exceptions.Timeout:
         print("The request timed out!")
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
     except Exception as e:
         print(e)
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+    return dict(FAILED)
 
 
-def apicall(code):
-    apikey = keys['key1']
-    header = {
-        'X-API-Key': f'{apikey}',
-        'Content-Type': "application/json"
-    }
-    payload = {'code': code}
-    try:
-        response = post(apiurl, params= payload, headers= header, timeout=3)
-        if response.status_code == 200:
-            result = processResponse(response.json())
-            return result
-        elif response.status_code == 401:
-            print(response.status_code)
-        elif response.status_code == 404:
-            print(response.status_code)
-        else:
-            print('no response')
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
-    except exceptions.Timeout:
-        print("The request timed out!")
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
-    except Exception as e:
-        print(e)
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+def apicall(code, request_id=None):
+    """Validate and burn. Pass the same request_id when retrying the same scan."""
+    return _call(API_VALIDATE_URL, code, request_id or uuid.uuid4().hex)
 
 
 def apicallverify(code):
-    apikey = keys['key1']
-    header = {
-        'X-API-Key': f'{apikey}',
-        'Content-Type': "application/json"
-    }
-    payload = {'code': code}
-    try:
-        response = post(apiurlverify, params= payload, headers= header, timeout=3)
-        if response.status_code == 200:
-            result = processResponse(response.json())
-            return result
-        elif response.status_code == 401:
-            print(response.status_code)
-        elif response.status_code == 404:
-            print(response.status_code)
-        else:
-            print('no response')
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
-    except exceptions.Timeout:
-        print("The request timed out!")
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
-    except Exception as e:
-        print(e)
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+    return _call(API_VERIFY_URL, code)
 
 
 if __name__ == "__main__":
-    code =  "50370124220433"
-    result = apicallverify(code)
-    print(result)
-    ticket_string = f'code: {code}, status: {result["code"]}, timestamp: {datetime.now()}, burned: {result["apistatus"]} \n'
-    print(ticket_string)
-
-
-
-
-
-"""
-general de la api
-Success: api response
-message: 
-result: 
-    "ticketStatus": {type}
-
-"""
-
-
-#' b'{"success":true,"message":null,"result":{"ticketStatus":{"type":7,"id":7,"name":"NotFound"},"ticketId":0,"isValid":false,"exists":false}}'
-# import requests
-# url = "https://api.carnavaldelpais.com.ar/Ticket/Validate"
-# headers = {
-#     "Authorization": "ed5976ff-2a98-470a-b90e-bf945d25c5c9",
-#     "Content-Type": "application/json"
-# }
-# response = requests.post(url, headers=headers)
-
-# print(response.json())
+    if len(sys.argv) != 2:
+        sys.exit("usage: apicall.py <code>")
+    print(apicallverify(sys.argv[1]))

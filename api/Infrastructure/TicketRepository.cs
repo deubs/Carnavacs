@@ -3,7 +3,6 @@ using Carnavacs.Api.Domain.Helpers;
 using Carnavacs.Api.Infrastructure.Interfaces;
 using Dapper;
 using System.Data;
-using System.Net.Sockets;
 
 namespace Carnavacs.Api.Infrastructure
 {
@@ -55,7 +54,7 @@ namespace Carnavacs.Api.Infrastructure
             return await Connection.QuerySingleAsync<Ticket>(query, new { Id = id }, Transaction);
         }
 
-        private async Task<Ticket> GetByCodeAsync(string code)
+        private async Task<Ticket?> GetByCodeAsync(string code)
         {
             string query = @"SELECT e.Id, QRCodigo as Code, EstadoQrFk StatusId, VentaFK FROM AccesosEntradasQR e WHERE e.QrCodigo=@code
                              UNION
@@ -70,10 +69,42 @@ namespace Carnavacs.Api.Infrastructure
 
         public async Task<string> UpdateAsync(Ticket entity)
         {
+            return await BurnAsync(entity) ? "ok" : "unchanged";
+        }
+
+        /// <summary>
+        /// Marks an enabled ticket as used in a single statement. The status condition is part
+        /// of the UPDATE, so of two concurrent scans of the same ticket only one can succeed.
+        /// </summary>
+        /// <returns>true when this call changed the ticket from enabled to used</returns>
+        private async Task<bool> BurnAsync(Ticket entity)
+        {
             string table = entity.GetType() == TicketType.Ubicacion ? "AccesosUbicacionesQR" : "AccesosEntradasQR";
-            string upd = $"UPDATE {table} SET EstadoQrFk = @st WHERE Id=@Id;";
-            var r = await Connection.ExecuteAsync(upd, new { st = TicketStatus.Used.Id, Id = entity.Id }, Transaction);
-            return "ok";
+            string upd = $"UPDATE {table} SET EstadoQrFk = @used WHERE Id = @Id AND EstadoQrFk IN (@emmited, @ok);";
+            int rows = await Connection.ExecuteAsync(upd, new
+            {
+                used = TicketStatus.Used.Id,
+                emmited = TicketStatus.Emmited.Id,
+                ok = TicketStatus.OK.Id,
+                Id = entity.Id
+            }, Transaction);
+            return rows == 1;
+        }
+
+        /// <summary>
+        /// Serializes validations of one ticket until the transaction ends. Without it, two
+        /// turnstiles reading the same code can both see "enabled" (or both see a free pass in a
+        /// multi-pass quota) before either one writes.
+        /// </summary>
+        private async Task LockTicketAsync(int ticketId)
+        {
+            const string sql = @"DECLARE @r int;
+                                 EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive',
+                                                         @LockOwner = 'Transaction', @LockTimeout = 3000;
+                                 SELECT @r;";
+            int r = await Connection.ExecuteScalarAsync<int>(sql, new { resource = $"qr-ticket-{ticketId}" }, Transaction);
+            if (r < 0)
+                throw new TimeoutException($"Could not lock ticket {ticketId} for validation (sp_getapplock returned {r})");
         }
 
         public Task<string> DeleteAsync(long id)
@@ -81,23 +112,29 @@ namespace Carnavacs.Api.Infrastructure
             throw new NotImplementedException();
         }
 
-        public async Task UseAsync(string code, string deviceId)
+        public async Task<bool> UseAsync(string code, string? deviceId, TicketValidationResult validation)
         {
-            Ticket qr = await this.GetByCodeAsync(code);
-            bool enabled = qr.Enabled;
-            if (qr.Enabled)
-                await this.UpdateAsync(qr);
+            Ticket qr = await this.GetByCodeAsync(code)
+                ?? throw new InvalidOperationException("UseAsync called for a ticket that is not in the local tables");
+            bool wasEnabled = qr.Enabled;
+            bool burned = wasEnabled && await this.BurnAsync(qr);
+
+            // The validation said OK because the ticket was enabled, but the burn found it already
+            // used: a concurrent scan won. Reusable tickets (master, multi-pass) are granted on
+            // their own rules and do not depend on the burn.
+            bool lostRace = validation.IsValid && validation.GrantedByStatus && !burned;
 
             var gateRepo = new GateRepository(Transaction);
-            AccessDevice device = await gateRepo.GetDeviceAsync(deviceId);
+            AccessDevice device = await gateRepo.GetDeviceAsync(deviceId ?? "API");
 
             TicketLog log = new TicketLog
             {
                 AccesoDispositivoFk = device.Id,
-                EstadoQrFk = enabled ? TicketStatus.Used.Id : TicketStatus.Retry.Id,
+                EstadoQrFk = burned ? TicketStatus.Used.Id : TicketStatus.Retry.Id,
                 QrEntradaFk = qr.Id
             };
             await gateRepo.LogEntryAsync(log);
+            return !lostRace;
         }
 
         public async Task LogQuentroAsync(string code, string? deviceId, TicketStatus status, string? ticketType = null)
@@ -123,12 +160,30 @@ namespace Carnavacs.Api.Infrastructure
             var eventRepo = new EventRepository(Transaction);
             var currentEvent = await eventRepo.GetCurrentAsync();
 
-            Ticket qr = await this.GetByCodeAsync(code);
+            // Off-season, or the event list was not loaded: nothing can be admitted.
+            if (currentEvent == null)
+            {
+                result.TicketStatus = TicketStatus.Invalid;
+                result.M1 = "SIN EVENTO";
+                result.M2 = "ACTIVO";
+                return result;
+            }
+
+            Ticket? qr = await this.GetByCodeAsync(code);
 
             // If ticket not found locally, try Quentro API
             if (qr == null)
             {
                 return await ValidateWithQuentroAsync(code, readOnly, currentEvent, deviceId);
+            }
+
+            if (!readOnly)
+            {
+                // Take the per-ticket lock, then read the status again: it may have changed
+                // while this request was waiting for the lock.
+                await LockTicketAsync(qr.Id);
+                qr = await this.GetByCodeAsync(code)
+                    ?? throw new InvalidOperationException("Ticket disappeared during validation");
             }
 
             result.TicketId = qr.Id;
@@ -141,6 +196,7 @@ namespace Carnavacs.Api.Infrastructure
                 if (eventoOk)
                 {
                     result.TicketStatus = TicketStatus.OK;
+                    result.GrantedByStatus = true;
                     result.M1 = "BIENVENIDO";
                     result.M2 = $"ADELANTE - {venta.Nombre.Truncate(9)}";
                 }
@@ -167,7 +223,7 @@ namespace Carnavacs.Api.Infrastructure
                 int qrType = (int)qr.GetType();
                 string qrQuota = "SELECT quota FROM Eventos_TipoEntradas WHERE eventoFk = @evId AND TipoEntradaFk = @qrType";
 
-                int quota = await Connection.QuerySingleAsync<int>(qrQuota, new { evId = venta.EventoFk, qrType }, Transaction);
+                int quota = await Connection.QueryFirstOrDefaultAsync<int?>(qrQuota, new { evId = venta.EventoFk, qrType }, Transaction) ?? 0;
                 string usedCountQuery = "SELECT COUNT(*) FROM QREntradasLecturas WHERE QREntradaFk = @qrId AND Fecha >= @dt";
                 int usedCount = await Connection.QuerySingleAsync<int>(usedCountQuery, new { qrId = result.TicketId, dt = currentEvent.Fecha.Date }, Transaction);
 
@@ -190,6 +246,7 @@ namespace Carnavacs.Api.Infrastructure
 
             result.TicketStatus = new TicketStatus(TicketStatuses.Used);
             string msg = "USADA";
+            // Oldest read first: that is the moment the ticket was used; later rows are retries.
             string lastUsedQuery = "SELECT TOP 1 fecha FROM QREntradasLecturas WHERE QREntradaFk = @qrId ORDER BY FECHA";
             DateTime lastUsed = await Connection.QuerySingleOrDefaultAsync<DateTime>(lastUsedQuery, new { qrId = result.TicketId }, Transaction);
             if (lastUsed > currentEvent.Fecha.Date)
@@ -363,7 +420,7 @@ namespace Carnavacs.Api.Infrastructure
         public DateTime GetLastSync(string evt)
         {
             string query = "SELECT TOP 1 ISNULL(UPDATEDAT, GETDATE()-10) FROM TicketekTickets ORDER BY id DESC";
-            return Connection.ExecuteScalar<DateTime>(query, new { evt }, Transaction);
+            return Connection.ExecuteScalar<DateTime>(query, transaction: Transaction);
         }
     }
 }

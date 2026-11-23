@@ -1,47 +1,61 @@
 using Carnavacs.Api.Controllers.Helpers;
-using Carnavacs.Api.Domain;
-using Carnavacs.Api.Domain.Interfaces;
 using Carnavacs.Api.Infrastructure;
 using Carnavacs.Api.Infrastructure.Interfaces;
 using Carnavacs.Api.Infrastructure.Services;
-using Microsoft.AspNetCore.Mvc;
-using Serilog;
-using System.Reflection;
-
-using Scalar.AspNetCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.IdentityModel.Tokens;
+using Scalar.AspNetCore;
+using Serilog;
 using System.Text;
-using Microsoft.OpenApi.Models;
-
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Host.UseSerilog((context, configuration) =>
     configuration.ReadFrom.Configuration(context.Configuration));
 
-var sqlConn = builder.Configuration.GetConnectionString("Carnaval");
-// Add services to the container.
+// Fail at startup, with a readable message, instead of failing on the first request.
+StartupConfig.Validate(builder.Configuration);
+
+var sqlConn = builder.Configuration.GetConnectionString("Carnaval")!;
 builder.Services.AddSingleton<DapperContext>(new DapperContext(sqlConn));
 builder.Services.AddSingleton<Carnavacs.Api.Infrastructure.TokenHandler>();
+builder.Services.AddSingleton<ApiKeyStore>();
+builder.Services.AddMemoryCache();
 
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<LoginManager>();
-builder.Services.AddScoped<IQuentroApiClient, QuentroApiClient>();
+
+// Quentro boxes are called while a DB transaction is open and a turnstile is waiting
+// (device timeout is 3 s), so the call must give up quickly.
+var quentroTimeout = builder.Configuration.GetValue<double?>("QuentroApi:TimeoutSeconds") ?? 2;
+builder.Services.AddHttpClient<IQuentroApiClient, QuentroApiClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(quentroTimeout);
+});
+builder.Services.AddHttpClient(DashboardNotifier.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(2);
+});
+builder.Services.AddSingleton<DashboardNotifier>();
+builder.Services.AddHttpClient();
+
 builder.Services.AddControllers();
 
 //CORS-----------------------------
 var specificOrgins = "AppOrigins";
+var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? [];
 
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(name: specificOrgins,
                       policy =>
                       {
-                          policy.WithOrigins("http://localhost:3000").AllowAnyHeader().AllowAnyMethod();
+                          policy.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod();
                       });
 });
-
 
 builder.Services.AddAuthentication(options =>
 {
@@ -57,118 +71,81 @@ builder.Services.AddAuthentication(options =>
             ValidateLifetime = true,
             ValidateIssuerSigningKey = true,
             ValidIssuer = builder.Configuration["Jwt:Issuer"],
-            ValidAudience = builder.Configuration["Jwt:Audience"],
+            // TokenHandler issues tokens with audience = issuer
+            ValidAudience = builder.Configuration["Jwt:Issuer"],
             IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]))
+                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!)),
+            ClockSkew = TimeSpan.FromMinutes(1)
         };
     })
     .AddApiKeyAuthentication();
 
-// Add authorization
 builder.Services.AddAuthorization(options =>
 {
+    // Devices and the dashboard server: X-API-Key only.
     options.AddPolicy("RequireApiKey", policy =>
     {
-        policy.AuthenticationSchemes.Add("ApiKey");
-        policy.RequireAuthenticatedUser(); // Adding a requirement
+        policy.AuthenticationSchemes.Add(ApiKeyDefaults.Scheme);
+        policy.RequireAuthenticatedUser();
     });
     options.AddPolicy("RequireJwt", policy =>
     {
         policy.AuthenticationSchemes.Add(JwtBearerDefaults.AuthenticationScheme);
-        policy.RequireAuthenticatedUser(); // Adding a requirement
+        policy.RequireAuthenticatedUser();
     });
+
+    // Everything without an explicit attribute needs an API key or a JWT.
+    // Anonymous endpoints must say so with [AllowAnonymous].
+    var authenticated = new AuthorizationPolicyBuilder(ApiKeyDefaults.Scheme, JwtBearerDefaults.AuthenticationScheme)
+        .RequireAuthenticatedUser()
+        .Build();
+    options.DefaultPolicy = authenticated;
+    options.FallbackPolicy = authenticated;
 });
 
-
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi(options =>
+// Brute-force protection for /Auth, per client address.
+builder.Services.AddRateLimiter(options =>
 {
-    options.AddDocumentTransformer<BearerSecuritySchemeTransformer>();
-});
-
-// Add traditional Swagger UI alongside Scalar
-builder.Services.AddSwaggerGen(c =>
-{
-    c.SwaggerDoc("v1", new Microsoft.OpenApi.Models.OpenApiInfo
-    {
-        Title = "Carnavacs API",
-        Version = "v1",
-        Description = "Carnaval ticket validation API"
-    });
-
-    // Add JWT Bearer token support
-    c.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
-    {
-        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
-        Description = "Please enter JWT with Bearer into field",
-        Name = "Authorization",
-        Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey
-    });
-
-    c.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement {
-    {
-        new Microsoft.OpenApi.Models.OpenApiSecurityScheme
-        {
-            Reference = new Microsoft.OpenApi.Models.OpenApiReference
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("login", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
             {
-                Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
-                Id = "Bearer"
-            }
-        },
-        new string[] { }
-    }});
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
 });
 
+// API documentation is only generated and served in Development.
+if (builder.Environment.IsDevelopment())
+{
+    // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+    builder.Services.AddOpenApi(options =>
+    {
+        options.AddDocumentTransformer<BearerSecuritySchemeTransformer>();
+    });
+}
 
-builder.Services.AddSingleton<INFCGenerator, NFCGenerator>();
-builder.Services.AddHttpClient();
 builder.Services.AddHostedService<TicketekMiddleware>();
-
 
 var app = builder.Build();
 
+app.UseSerilogRequestLogging();
 
-//if (app.Environment.IsDevelopment())
-//{
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi().AllowAnonymous();
+    app.MapScalarApiReference().AllowAnonymous();
+}
+
 app.UseCors(specificOrgins);
-
-// Add Swagger middleware
-app.UseSwagger();
-app.UseSwaggerUI(c =>
-{
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Carnavacs API v1");
-    c.RoutePrefix = "swagger"; // This makes /swagger the URL
-});
-
-
-app.MapOpenApi()
-//.RequireAuthorization("ApiTesterPolicy");
-;
-app.MapScalarApiReference(options =>
-{
-    // Fluent API
-    options
-        .WithPreferredScheme("ApiKey") // Optional. Security scheme name from the OpenAPI document
-        .WithApiKeyAuthentication(apiKey =>
-        {
-            apiKey.Token = "your-api-key";
-        });
-
-    // Object initializer
-    options.Authentication = new ScalarAuthenticationOptions
-    {
-        PreferredSecurityScheme = "ApiKey", // Optional. Security scheme name from the OpenAPI document
-        ApiKey = new ApiKeyOptions
-        {
-            Token = "your-api-key"
-        }
-    };
-});
-//}
-
-
+app.UseRateLimiter();
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
-app.UseSerilogRequestLogging();
 app.Run();
+
+public partial class Program { }

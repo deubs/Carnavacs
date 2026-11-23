@@ -1,0 +1,64 @@
+# Optional Docker deployment for linjack (192.168.40.244). The systemd install
+# (python_dashboard/deploy/README.md) keeps working; use one or the other, not both.
+#
+#   docker compose up -d --build                  # dashboard only
+#   docker compose --profile api up -d --build    # also an API instance on this host
+#
+# The host nginx (python_dashboard/deploy/nginx.conf) stays in front: it proxies to
+# 127.0.0.1:5000, which is where the dashboard container is published. Secrets stay in
+# /etc/carnaval/ on the host, outside the repository and outside the images.
+# Full steps: docs/DOCKER.md
+
+name: carnaval
+
+x-hardening: &hardening
+  restart: unless-stopped
+  environment: &tz
+    # The API compares event start/end with local time (DateTime.Now): containers default to UTC.
+    TZ: ${TZ:-America/Argentina/Buenos_Aires}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  dashboard:
+    <<: *hardening
+    build: ./python_dashboard
+    image: carnaval-dashboard:local
+    env_file: /etc/carnaval/dashboard.env
+    environment:
+      <<: *tz
+      DASHBOARD_BIND: 0.0.0.0
+      DASHBOARD_DATA_DIR: /data
+      # nginx on the host is the one proxy in front.
+      TRUSTED_PROXIES: "1"
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - dashboard-data:/data
+      # Optional site layout (set DASHBOARD_SITE_FILE=/etc/carnaval/site.json in dashboard.env):
+      # - /etc/carnaval/site.json:/etc/carnaval/site.json:ro
+
+  api:
+    <<: *hardening
+    profiles: [api]
+    build: ./api
+    image: carnaval-api:local
+    environment:
+      <<: *tz
+      ASPNETCORE_ENVIRONMENT: Production
+    ports:
+      # Turnstiles call the API directly, so it is published on the LAN. Set API_PUBLISH to
+      # change the address/port, e.g. API_PUBLISH=192.168.40.244:8080.
+      - "${API_PUBLISH:-8080}:8080"
+    volumes:
+      - /etc/carnaval/api.appsettings.json:/app/appsettings.json:ro
+      - api-logs:/logs
+
+volumes:
+  dashboard-data:
+  api-logs:

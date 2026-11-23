@@ -62,7 +62,7 @@ if (-not (Test-Path $ProjectFile)) {
 # Build the application
 Write-Info "📦 Building application..."
 try {
-    $buildOutput = Join-Path $ScriptDir "bin\Release\net9.0-windows\publish"
+    $buildOutput = Join-Path $ScriptDir "bin\Release\net10.0\publish"
     
     dotnet publish $ProjectFile `
         --configuration Release `

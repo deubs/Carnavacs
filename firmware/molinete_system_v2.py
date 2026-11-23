@@ -15,7 +15,8 @@ import time
 from requests import post, get, exceptions, Session
 from datetime import datetime, date
 import socket
-from apikeys import keys
+import uuid
+import device_config as cfg
 from evdev import InputDevice, categorize, ecodes, list_devices
 import platform
 from os import makedirs
@@ -75,11 +76,9 @@ BGM65 = False
 BJET = False
 # ORANGE PI ZERO 3 WIRING
 
-apiurlb = "https://boleteria.carnavaldelpais.com.ar/api/Ticket/Validate"
-apiurl = "http://192.168.40.100/Ticket/Validate"
 
 # Dashboard server URL for health reporting and remote commands
-DASHBOARD_URL = os.environ.get('DASHBOARD_URL', 'http://192.168.40.244')
+DASHBOARD_URL = cfg.DASHBOARD_URL
 DEVICE_NAME = platform.node()
 HEALTH_REPORT_INTERVAL = 10  # seconds
 COMMAND_POLL_INTERVAL = 5   # seconds
@@ -332,35 +331,28 @@ class baseAccessSystem():
 
 
     def processResponse(self, response):
-        apistatus = response['success']
-        isValid = response['result']['isValid']
-        m1 = response['result']['m1']
-        m2 = response['result']['m2']
-        return {'apistatus': apistatus, 'code': isValid, 'm1': m1, 'm2': m2}
+        result = response.get('result') or {}
+        return {'apistatus': bool(response.get('success')) and bool(result),
+                'code': result.get('isValid') is True,
+                'm1': result.get('m1') or '', 'm2': result.get('m2') or ''}
 
 
-    def apicall(self, code):
-        apikey = keys['key1']
-        header = {
-            'X-API-Key': f'{apikey}',
-            'Content-Type': "application/json"
-        }
-        payload = {'code': code}
+    def apicall(self, code, request_id=None):
+        """Validate and burn. Retries of one scan must pass the same request_id.
+        Any failure returns apistatus False: the gate stays closed."""
+        headers = cfg.api_headers()
+        headers['X-Request-Id'] = request_id or uuid.uuid4().hex
         try:
-            response = post(apiurl, params=payload, headers=header, timeout=3)
+            response = post(cfg.API_VALIDATE_URL, params={'code': code}, headers=headers,
+                            timeout=cfg.API_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 return self.processResponse(response.json())
-            if response.status_code == 401:
-                print(response.status_code)
-            if response.status_code == 404:
-                print(response.status_code)
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'} 
+            print(f"API answered HTTP {response.status_code}")
         except exceptions.Timeout:
             print("The request timed out!")
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
         except Exception as e:
             print(e)
-            return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}    
+        return {'apistatus': False, 'code': False, 'm1': 'FALLA DE SISTEMA', 'm2': 'REINTENTANDO'}
 
 class AccessSystem(baseAccessSystem):
     def __init__(self,
@@ -388,26 +380,6 @@ class AccessSystem(baseAccessSystem):
         time.sleep(1.5)
         self.gpio_out.off()
         return True
-
-    def checkCode(self, code: str):
-        """Reboot and Shutdown codes"""
-        if code == '00000000000100000000000':
-            self.logmessage('info', 'REBOOT REQUIRED BY QR')
-            self.lcd.lcd_string("REBOOT BY QR", l1, self.display_address)
-            self.lcd.lcd_string("REBOOT BY QR", l2, self.display_address)
-            os.system('reboot')
-            time.sleep(5)
-        if code == "11111111111111111111111":
-            self.logmessage('info', 'SHUT DOWN REQUIRED BY QR')
-            self.lcd.lcd_string("SHUTDOWN BY QR", l1, self.display_address)
-            self.lcd.lcd_string("SHUTDOWN BY QR", l2, self.display_address)
-            os.system('systemctl poweroff')
-            time.sleep(5)
-        if code == "22222222222222222222222":
-            self.logmessage('info', 'LCD RESTART BY QR')
-            self.lcd.lcd_string("LCD RESTART BY QR", l1, self.display_address)
-            self.lcd.lcd_string("LCD RESTART BY QR", l2, self.display_address)
-            self.lcd.initDisplay(self.display_address)
 
     def main(self, lcd):
         """Main function"""
@@ -444,6 +416,7 @@ class AccessSystem(baseAccessSystem):
 
         time.sleep(1)
         code = None
+        request_id = None
         nloops = 0
         FAILURE_COUNT = 5
 
@@ -477,8 +450,9 @@ class AccessSystem(baseAccessSystem):
             if code is not None:
                 ncodes += 1
                 pauseDevice.pauseDevice()
-                self.checkCode(code)
-                result = self.apicall(code)
+                if request_id is None:
+                    request_id = uuid.uuid4().hex
+                result = self.apicall(code, request_id)
                 self.logmessage('info', f'{code} - {dumps(result)}')
 
                 if result['apistatus'] == True:
@@ -512,6 +486,7 @@ class AccessSystem(baseAccessSystem):
 
                 if bfinalize_job:
                     code = None
+                    request_id = None
                     pauseDevice.resumeDevice()
                     if ncodes > 5:
                         self.lcd.initDisplay(self.display_address)
@@ -558,7 +533,7 @@ def get_local_ip():
     """Get the local IP address of the device"""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
+        s.connect((cfg.LAN_CHECK_HOST, 80))
         ip = s.getsockname()[0]
         s.close()
         return ip
@@ -707,7 +682,7 @@ def health_reporter_thread(interval=HEALTH_REPORT_INTERVAL, display_addresses=No
             if dashboard:
                 dashboard.emit_health(health)
             else:
-                post(f"{DASHBOARD_URL}/api/health", json=health, timeout=5)
+                post(f"{DASHBOARD_URL}/api/health", json=health, headers=cfg.dashboard_headers(), timeout=5)
             logger.info("health_reported", device=DEVICE_NAME,
                        cpu=health["system"].get("cpu_percent"),
                        scanners_connected=health["scanner"].get("connected"))
@@ -753,7 +728,7 @@ def command_poller_thread(interval=COMMAND_POLL_INTERVAL, lcd=None, display_addr
     logger.info("command_poller_started", interval=interval)
     while True:
         try:
-            resp = get(f"{DASHBOARD_URL}/api/commands/{DEVICE_NAME}", timeout=5)
+            resp = get(f"{DASHBOARD_URL}/api/commands/{DEVICE_NAME}", headers=cfg.dashboard_headers(), timeout=5)
             data = resp.json()
             cmd = data.get('command')
             if cmd:
@@ -808,7 +783,8 @@ class DashboardConnection:
     def connect(self):
         try:
             self.sio.connect(self.url, namespaces=['/devices'],
-                            transports=['websocket', 'polling'])
+                            transports=['websocket', 'polling'],
+                            auth={'key': cfg.DASHBOARD_DEVICE_KEY})
         except Exception as e:
             logger.warning("dashboard_ws_connect_failed", error=str(e))
 
@@ -817,7 +793,7 @@ class DashboardConnection:
             self.sio.emit('health', health_data, namespace='/devices')
         else:
             try:
-                post(f"{self.url}/api/health", json=health_data, timeout=5)
+                post(f"{self.url}/api/health", json=health_data, headers=cfg.dashboard_headers(), timeout=5)
             except Exception:
                 pass
 

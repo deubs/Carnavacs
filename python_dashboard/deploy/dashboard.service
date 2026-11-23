@@ -8,10 +8,22 @@ User=www-data
 Group=www-data
 WorkingDirectory=/var/www/carnaval/python_dashboard/api_server
 Environment="PATH=/var/www/carnaval/.venv/bin"
-Environment="CARNAVAL_API_URL=http://192.168.40.100"
+# Secrets and settings: see python_dashboard/.env.example. The server exits at once if a
+# required secret is missing, and the reason is in `journalctl -u dashboard`.
+EnvironmentFile=/etc/carnaval/dashboard.env
 ExecStart=/var/www/carnaval/.venv/bin/python api_server.py
 Restart=always
 RestartSec=10
+
+# Passkey database (DASHBOARD_DATA_DIR=/var/lib/carnaval-dashboard)
+StateDirectory=carnaval-dashboard
+StateDirectoryMode=0700
+
+# The service only needs its state directory writable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target

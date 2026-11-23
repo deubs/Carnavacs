@@ -1,4 +1,3 @@
-﻿using Azure;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Domain.Entities.Ticketek;
 using Carnavacs.Api.Infrastructure.Interfaces;
@@ -31,6 +30,7 @@ namespace Carnavacs.Api.Infrastructure.Services
         {
 
             bool sync = _configuration.GetValue<bool>("TicketApi:Sync");
+            int intervalSeconds = Math.Max(1, _configuration.GetValue<int?>("TicketApi:IntervalSeconds") ?? 5);
             while (!stoppingToken.IsCancellationRequested && sync)
             {
                 try
@@ -42,7 +42,7 @@ namespace Carnavacs.Api.Infrastructure.Services
                     _logger.LogError(ex, "Error occurred while processing tickets");
                 }finally
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+                    await Task.Delay(TimeSpan.FromSeconds(intervalSeconds), stoppingToken);
                 }
             }
         }
@@ -58,7 +58,12 @@ namespace Carnavacs.Api.Infrastructure.Services
             using (var scope = _scopeFactory.CreateScope())
             {
                 var _unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-                Event evt = await _unitOfWork.Events.GetCurrentAsync();
+                Event? evt = await _unitOfWork.Events.GetCurrentAsync();
+                if (evt == null || string.IsNullOrEmpty(evt.ShowName))
+                {
+                    _logger.LogDebug("Ticketek sync skipped: no current event");
+                    return;
+                }
                 DateTime lastUpdate = _unitOfWork.Tickets.GetLastSync(evt.ShowName);
 
                 while (hasMorePages) { 
@@ -99,8 +104,8 @@ namespace Carnavacs.Api.Infrastructure.Services
             using var client = _httpClientFactory.CreateClient("TicketApi");
             var apiKey = _configuration["TicketApi:ApiKey"];
             var baseUrl = _configuration["TicketApi:BaseUrl"];
-            var url = $"{baseUrl}?showname={showName}&updatedAt_gte={lastUpdate.ToString("yyyy/MM/dd HH:mm")}";
-            url += nextId == null ? "" : $"&_id_next={nextId}";
+            var url = $"{baseUrl}?showname={Uri.EscapeDataString(showName)}&updatedAt_gte={Uri.EscapeDataString(lastUpdate.ToString("yyyy/MM/dd HH:mm"))}";
+            url += nextId == null ? "" : $"&_id_next={Uri.EscapeDataString(nextId)}";
 
             try
             {
@@ -117,10 +122,10 @@ namespace Carnavacs.Api.Infrastructure.Services
 
         private async Task ProcessTicketBatchAsync(List<Carnavacs.Api.Domain.Entities.Ticketek.Ticket> tickets)
         {
-            var connection = new SqlConnection(_connectionString);
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
             foreach (var ticket in tickets)
             {
-                _logger.LogInformation($"{ticket}");
                 try
                 {
                     var sql = @"
@@ -166,7 +171,7 @@ namespace Carnavacs.Api.Infrastructure.Services
                     };
 
                     await connection.ExecuteAsync(sql, parameters);
-                    _logger.LogInformation("Processed ticket: {Id}", ticket._id);
+                    _logger.LogDebug("Processed ticket: {Id}", ticket._id);
                 }
                 catch (Exception ex)
                 {

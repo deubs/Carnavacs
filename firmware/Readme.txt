@@ -22,6 +22,15 @@ python3 setup.py install
 # I2C3
 i2cdetect -y 3
 
-# Checklan
-Checklan needs target ip to be hardcoded.
-Current target ip (server) is 192.168.40.251
+# Configuration
+Keys and URLs live in /etc/molinete.env, never in the repository:
+  sudo install -m 600 firmware/device.env.example /etc/molinete.env
+  sudo nano /etc/molinete.env        # API_KEY, DASHBOARD_DEVICE_KEY
+The LAN check targets the API host unless LAN_CHECK_HOST is set.
+
+# Which program runs
+run_molinete.sh starts molinete_system_v1.py (Orange Pi "tango*" and Raspberry Pi).
+v2 (dual scanner) and v2b are not started by the service.
+
+# Tests (on a PC, hardware is stubbed)
+python3 -m pytest firmware/tests

@@ -4,7 +4,7 @@
 set -e
 
 REPO_PATH="/var/www/carnaval"
-BRANCH="main"
+BRANCH="${1:-main}"   # usage: deploy.sh [branch]
 SERVICE="dashboard"
 
 cd "$REPO_PATH"
@@ -15,9 +15,14 @@ git pull origin "$BRANCH"
 echo "Installing dependencies..."
 .venv/bin/pip install -r python_dashboard/requirements.txt
 
+if [ ! -f /etc/carnaval/dashboard.env ]; then
+    echo "FAIL: /etc/carnaval/dashboard.env is missing. Create it from python_dashboard/.env.example"
+    exit 1
+fi
+
 echo "Updating systemd service..."
-#sudo cp python_dashboard/deploy/dashboard.service /etc/systemd/system/
-#sudo systemctl daemon-reload
+sudo cp python_dashboard/deploy/dashboard.service /etc/systemd/system/
+sudo systemctl daemon-reload
 
 echo "Restarting service..."
 sudo systemctl restart "$SERVICE"

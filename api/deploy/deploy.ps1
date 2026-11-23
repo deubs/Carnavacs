@@ -70,7 +70,7 @@ if ($RestartOnly) {
 # Step 1: Build the application
 Write-Info "📦 Building application..."
 try {
-    $buildOutput = Join-Path $ScriptDir "bin\$Configuration\net9.0-windows\publish"
+    $buildOutput = Join-Path $ScriptDir "bin\$Configuration\net10.0\publish"
     
     # Clean previous build
     if (Test-Path $buildOutput) {

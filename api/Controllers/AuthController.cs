@@ -1,59 +1,71 @@
-﻿using Carnavacs.Api.Domain;
+using Carnavacs.Api.Domain;
+using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Carnavacs.Api.Controllers
 {
     [Produces("application/json")]
     [Route("[controller]")]
     [ApiExplorerSettings(IgnoreApi = true)]
-
     public class AuthController : BaseApiController
     {
         private readonly LoginManager _loginManager;
+        private readonly ILogger<AuthController> _logger;
 
-        public AuthController(LoginManager loginManager)
+        public AuthController(LoginManager loginManager, ILogger<AuthController> logger)
         {
             _loginManager = loginManager;
-        }
-
-        [HttpGet]
-        public IActionResult NotAuthorized()
-        {
-            return Unauthorized();
+            _logger = logger;
         }
 
         /// <summary>
         /// User Login. Returns JWT token and user info.
         /// </summary>
         /// <param name="login">LoginModel with username and password</param>
-        /// <returns></returns>
         [HttpPost]
-        [ProducesResponseType<ApiResponse<LoginResponse>>(StatusCodes.Status200OK)]
-        [ProducesErrorResponseType(typeof(BadRequest))]
         [AllowAnonymous]
+        [EnableRateLimiting("login")]
+        [ProducesResponseType<ApiResponse<LoginResponse>>(StatusCodes.Status200OK)]
         public async Task<IActionResult> Login([FromBody] LoginModel login)
         {
-            var response = new ApiResponse<LoginResponse>();
             try
             {
-                response.Result = await _loginManager.Login(login);
-                response.Success = true;
-                return Ok(response);
+                var result = await _loginManager.Login(login);
+                return Ok(new ApiResponse<LoginResponse> { Success = true, Result = result });
             }
-            catch (Exception ex)
+            catch (LoginFailedException ex)
             {
                 return BadRequest(new ApiResponse<LoginResponse> { Success = false, Message = ex.Message });
             }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Login failed with an unexpected error");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new ApiResponse<LoginResponse> { Success = false, Message = "Login failed" });
+            }
         }
 
-        [HttpPost("Logout")]
-        public async Task<IActionResult> Logout(string access_token)
+        /// <summary>
+        /// Current state of an account, for the dashboard server to re-check a user on passkey
+        /// login. Returns Success=false when the account may not log in any more.
+        /// </summary>
+        [HttpGet("User")]
+        [Authorize(Policy = "RequireApiKey")]
+        public async Task<ApiResponse<User>> GetUser(string username)
         {
-            return Ok(null);
+            try
+            {
+                var user = await _loginManager.GetAuthorizedUser(username);
+                return new ApiResponse<User> { Success = user != null, Result = user };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking user state");
+                return new ApiResponse<User> { Success = false, Message = "Unexpected error" };
+            }
         }
-
     }
 }

@@ -15,7 +15,8 @@ import checklan
 from requests import post, get, exceptions, Session
 from datetime import datetime, date
 import os
-from apikeys import keys
+import uuid
+import device_config as cfg
 from evdev import InputDevice, categorize, ecodes, list_devices
 import calendar
 import platform
@@ -67,13 +68,12 @@ structlog.configure(
     logger_factory=structlog.stdlib.LoggerFactory(),
 )
 
-logging.basicConfig(
-    filename= f"{workingdir}/logs/{platform.node()}.log",
-    filemode='a',
-    format="%(message)s",
-    #stream=sys.stdout,
-    level=logging.INFO,
-)
+# Rotating log: an SD card must not fill up over a season (10 files x 5 MB).
+os.makedirs(f"{workingdir}/logs", exist_ok=True)
+_log_handler = logging.handlers.RotatingFileHandler(
+    f"{workingdir}/logs/{platform.node()}.log", maxBytes=5 * 1024 * 1024, backupCount=10)
+_log_handler.setFormatter(logging.Formatter("%(message)s"))
+logging.basicConfig(handlers=[_log_handler], level=logging.INFO)
 
 #disable unstructured log
 logging.getLogger('asyncio').setLevel(logging.WARNING)
@@ -86,11 +86,8 @@ BLAN = False
 BGM65 = False
 # ORANGE PI ZERO 3 WIRING
 
-apiurlb = "https://boleteria.carnavaldelpais.com.ar/api/Ticket/Validate"
-apiurl = "http://192.168.40.100/Ticket/Validate"
-
-# Dashboard server URL for health reporting and remote commands
-DASHBOARD_URL = os.environ.get('DASHBOARD_URL', 'http://192.168.40.244')
+# API, dashboard and keys come from /etc/molinete.env (see device.env.example)
+DASHBOARD_URL = cfg.DASHBOARD_URL
 DEVICE_NAME = platform.node()
 HEALTH_REPORT_INTERVAL = 10  # seconds
 COMMAND_POLL_INTERVAL = 5   # seconds
@@ -217,7 +214,12 @@ class ScannerManager:
                 for event in self.device.read_loop():
                     if not self.running:
                         break
-                    if not self.pause_token.is_paused:
+                    if self.pause_token.is_paused:
+                        # Keys typed while a code is being processed are discarded, including
+                        # the start of a code: never glue its tail onto the next scan.
+                        barcode = ''
+                        continue
+                    if True:
                         if event.type == ecodes.EV_KEY:
                             eventdata = categorize(event)
                             if eventdata.keystate == 1:  # Keydown
@@ -402,23 +404,25 @@ def initSerialPort():
 
 bGATEOPEN = False
 
-def ISRSignal(iplatform):
+def ISRSignal(iplatform, timeout=None):
     """
-        
+        Wait until the inductive sensor reports the arm turned (input goes LOW).
+        Returns False when the person passed, True when the wait timed out.
+        The timeout keeps a valid-but-unused unlock from letting the next person in for free.
     """
-    print("Reading inductive...")
-    bGATEOPEN = False
+    timeout = cfg.UNLOCK_TIMEOUT_SECONDS if timeout is None else timeout
+    deadline = time.monotonic() + timeout
     bwait4Hole = True
-    print("State is HIGH...")
-    if iplatform == 1:
-        print("waiting hole")
-        while bwait4Hole:
+    while bwait4Hole:
+        if iplatform == 1:
             bwait4Hole = wiringpi.digitalRead(GPIO_INPUT_1)
-    else:
-        while bwait4Hole:
+        else:
             bwait4Hole = rasp_sensor_in.pin.state
-    print("State is LOW")
-    return bwait4Hole
+        if bwait4Hole and time.monotonic() >= deadline:
+            logmessage('warning', f'UNLOCK TIMEOUT after {timeout}s: nobody passed, locking again')
+            return True
+        time.sleep(0.01)  # do not spin a CPU core at 100%
+    return False
 
 
 def initGPIO():
@@ -456,12 +460,10 @@ def enableGate():
             bHole = False
         else:
             bHole = ISRSignal(1)
-        if not bHole:
-            print("Activate RELAYS")
-            logmessage('info', 'ACTIVATE RELAYS')
-            wiringpi.digitalWrite(GPIO_RELAY_OUT, wiringpi.GPIO.LOW)
-            return True
-        return False
+        # Lock again in every case: after the person passed or after the timeout.
+        logmessage('info', 'ACTIVATE RELAYS')
+        wiringpi.digitalWrite(GPIO_RELAY_OUT, wiringpi.GPIO.LOW)
+        return not bHole
     else:
         if "vehiculos" in platform.node():
             # raspberry box delay for commute from ON to OFF
@@ -476,12 +478,9 @@ def enableGate():
             logmessage('info', 'RELEASE RELAYS')
             rasp_relay_out.on()            
             bHole = ISRSignal(0)
-            if not bHole:
-                logmessage('info', 'ACTIVATE RELAYS')
-                print("Activate RELAYS")
-                rasp_relay_out.off()
-                return True
-            return False
+            logmessage('info', 'ACTIVATE RELAYS')
+            rasp_relay_out.off()
+            return not bHole
 
 
 def printSTATUS(lcd):
@@ -495,39 +494,35 @@ def printSTATUS(lcd):
     lcd.lcd_string(checklan.ipADDRESS, l2)
 
 
+API_FAILED = {'apistatus': False, 'code': False, 'm1': 'FALLA DE SISTEMA', 'm2': 'REINTENTANDO'}
+
+
 def processResponse(response):
-    apistatus = response['success']
-    isValid = response['result']['isValid']
-    m1 = response['result']['m1']
-    m2 = response['result']['m2']
-    return {'apistatus': apistatus, 'code': isValid, 'm1': m1, 'm2': m2}
+    result = response.get('result') or {}
+    return {'apistatus': bool(response.get('success')) and bool(result),
+            'code': result.get('isValid') is True,
+            'm1': result.get('m1') or '', 'm2': result.get('m2') or ''}
 
 
-def apicall(code):
+def apicall(code, request_id):
     """
-
+    Validate and burn a code. request_id identifies the scan: retries of the same scan reuse it,
+    so the API answers a retry with the first result instead of "already used".
+    Any failure returns apistatus False and the gate stays closed.
     """
-    apikey = keys['key1']
-    header = {
-        'X-API-Key': f'{apikey}',
-        'Content-Type': "application/json"
-    }
-    payload = {'code': code}
+    headers = cfg.api_headers()
+    headers['X-Request-Id'] = request_id
     try:
-        response = post(apiurl, params=payload, headers=header, timeout=3)
+        response = post(cfg.API_VALIDATE_URL, params={'code': code}, headers=headers,
+                        timeout=cfg.API_TIMEOUT_SECONDS)
         if response.status_code == 200:
             return processResponse(response.json())
-        if response.status_code == 401:
-            print(response.status_code)
-        if response.status_code == 404:
-            print(response.status_code)
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'} 
+        logmessage('error', f'API answered HTTP {response.status_code}')
     except exceptions.Timeout:
-        print("The request timed out!")
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+        logmessage('error', 'API request timed out')
     except Exception as e:
-        print(e)
-        return {'apistatus': False, 'code': False, 'm1': 'BIENVENIDO', 'm2': 'ADELANTE'}
+        logmessage('error', f'API request failed: {e}')
+    return dict(API_FAILED)
 
 BINITLCD = False
 def initLCD():
@@ -591,24 +586,6 @@ def initSerialDevice(queue):
         time.sleep(2)
     return sp
 
-def checkCode(code:str, lcd):
-    """
-        Reboot and Shutdown codes
-    """
-    if code == '00000000000100000000000':
-        logmessage('info', 'REBOOT REQUIRED BY QR')
-        lcd.lcd_string("REBOOT BY QR", l1)
-        lcd.lcd_string("REBOOT BY QR", l2)
-        os.system('reboot')
-        time.sleep(5)
-    if code == "11111111111111111111111":
-        logmessage('info', 'SHUT DOWN REQUIRED BY QR')
-        lcd.lcd_string("SHUTDOWN BY QR", l1)
-        lcd.lcd_string("SHUTDOWN BY QR", l2)
-        os.system('systemctl poweroff')
-        time.sleep(5)
-
-
 # ============================================
 # Health Reporting & Remote Command System
 # ============================================
@@ -630,7 +607,7 @@ def get_local_ip():
     try:
         import socket
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
+        s.connect((checklan.target, 80))
         ip = s.getsockname()[0]
         s.close()
         return ip
@@ -746,7 +723,7 @@ def health_reporter_thread(interval=HEALTH_REPORT_INTERVAL, display_ok=False):
             if dashboard:
                 dashboard.emit_health(health)
             else:
-                post(f"{DASHBOARD_URL}/api/health", json=health, timeout=5)
+                post(f"{DASHBOARD_URL}/api/health", json=health, headers=cfg.dashboard_headers(), timeout=5)
             logger.info("health_reported", device=DEVICE_NAME,
                        cpu=health["system"].get("cpu_percent"),
                        scanner=health["scanner"].get("connected"))
@@ -792,7 +769,7 @@ def command_poller_thread(interval=COMMAND_POLL_INTERVAL, lcd=None):
     logger.info("command_poller_started", interval=interval)
     while True:
         try:
-            resp = get(f"{DASHBOARD_URL}/api/commands/{DEVICE_NAME}", timeout=5)
+            resp = get(f"{DASHBOARD_URL}/api/commands/{DEVICE_NAME}", headers=cfg.dashboard_headers(), timeout=5)
             data = resp.json()
             cmd = data.get('command')
             if cmd:
@@ -846,7 +823,8 @@ class DashboardConnection:
     def connect(self):
         try:
             self.sio.connect(self.url, namespaces=['/devices'],
-                            transports=['websocket', 'polling'])
+                            transports=['websocket', 'polling'],
+                            auth={'key': cfg.DASHBOARD_DEVICE_KEY})
         except Exception as e:
             logger.warning("dashboard_ws_connect_failed", error=str(e))
 
@@ -856,7 +834,7 @@ class DashboardConnection:
         else:
             # Fallback to HTTP
             try:
-                post(f"{self.url}/api/health", json=health_data, timeout=5)
+                post(f"{self.url}/api/health", json=health_data, headers=cfg.dashboard_headers(), timeout=5)
             except Exception:
                 pass
 
@@ -968,6 +946,7 @@ def main():
         sp = initSerialDevice(gm65q)
 
     code = None
+    request_id = None
     FAILURE_COUNT = 5
 
     while True:
@@ -1009,9 +988,10 @@ def main():
         # Process scanned code
         bfinalize_job = False
         if code is not None:
-            checkCode(code, lcd)
             pauseDevice.pauseDevice()
-            result = apicall(code)
+            if request_id is None:
+                request_id = uuid.uuid4().hex   # new scan; kept while retrying it
+            result = apicall(code, request_id)
             logmessage('info', dumps(result))
 
             if result['apistatus'] == True:
@@ -1049,6 +1029,7 @@ def main():
 
             if bfinalize_job:
                 code = None
+                request_id = None
                 pauseDevice.resumeDevice()
             if fhandler is not None:
                 fhandler.write(ticket_string)

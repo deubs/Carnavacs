@@ -4,10 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ title }}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/styles.css') }}?v=9">
+    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/styles.css') }}?v=10">
 </head>
 <body>
     <!-- Header -->
@@ -29,7 +26,8 @@
                 <button id="led-toggle" class="header-btn led-toggle-btn" title="Show device/server status">
                     <span id="led-toggle-online">0</span>/<span id="led-toggle-total">0</span>
                 </button>
-                <button id="register-passkey" class="header-btn" title="Register passkey" onclick="registerPasskey()">&#128274;</button>
+                {% if passkeys_enabled %}<button id="register-passkey" class="header-btn" title="Register passkey" onclick="registerPasskey()">&#128274;</button>{% endif %}
+                <a href="{{ url_for('logout') }}" class="header-btn" title="Log out">&#9211;</a>
                 <button id="notification-bell" class="header-btn" title="Enable push notifications">&#128276;</button>
                 <button id="search-toggle" class="header-btn" title="Search ticket">&#128269;</button>
                 <div class="live-indicator">
@@ -84,13 +82,19 @@
         <span class="footer-info" id="stat-online">0 online</span>
     </footer>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js" integrity="sha512-q/dWJ3kcmjBLU4Qc47E4A9kTB4m3wuTY7vkFJDTZKjTs8jhyGQnaUrxa0Ytd0ssMZhbNua9hE+E7Qv1j+DyZwA==" crossorigin="anonymous"></script>
-    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <!-- Served locally (static/vendor): the venue network may have no internet access. -->
+    <script src="{{ url_for('static', filename='vendor/socket.io.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/html5-qrcode.min.js') }}"></script>
     <script type="text/javascript" charset="utf-8">
+        // Every value that comes from the server, a device or a ticket goes through esc()
+        // before it is placed in an HTML template string.
+        function esc(value) {
+            return String(value === null || value === undefined ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
         var socket = io();
-        socket.on('connect', function() {
-            socket.emit('my event', {data: 'I\'m connected!'});
-        });
 
         // Listen for ticket validation events
         socket.on('ticket_validated', function(data) {
@@ -103,14 +107,14 @@
         // Listen for blade status changes via Socket.IO (instant update on card)
         socket.on('turnstile_status', function(data) {
             const cards = document.querySelectorAll('.turnstile-card');
+            const status = data.status === 'unlocked' ? 'unlocked' : 'locked';
             cards.forEach(card => {
-                const title = card.querySelector('.card-title');
-                if (title && title.textContent === data.device) {
+                if (card.dataset.device === data.device) {
                     const badge = card.querySelector('.status-badge');
-                    badge.textContent = data.status;
-                    badge.className = 'status-badge ' + data.status;
+                    badge.textContent = status;
+                    badge.className = 'status-badge ' + status;
                     card.classList.remove('locked', 'unlocked');
-                    card.classList.add(data.status);
+                    card.classList.add(status);
                 }
             });
         });
@@ -128,8 +132,8 @@
             toast.innerHTML = `
                 <span class="toast-icon">${statusIcon}</span>
                 <div class="toast-content">
-                    <span class="toast-device">${data.deviceName || data.device}</span>
-                    <span class="toast-message">${data.message || data.status}</span>
+                    <span class="toast-device">${esc(data.deviceName || data.device)}</span>
+                    <span class="toast-message">${esc(data.message || data.status)}</span>
                 </div>
             `;
 
@@ -200,8 +204,8 @@
             toast.innerHTML = `
                 <span class="toast-icon">${icon}</span>
                 <div class="toast-content">
-                    <span class="toast-device">${device}</span>
-                    <span class="toast-message">${message}</span>
+                    <span class="toast-device">${esc(device)}</span>
+                    <span class="toast-message">${esc(message)}</span>
                 </div>
             `;
 
@@ -263,9 +267,9 @@
             document.getElementById('led-toggle-total').textContent = turnstiles.length;
 
             panel.innerHTML = turnstiles.map(t => `
-                <div class="device-led ${t.online ? 'online' : 'offline'}" title="${t.name}: ${t.online ? 'Online' : 'Offline'}">
+                <div class="device-led ${t.online ? 'online' : 'offline'}" title="${esc(t.name)}: ${t.online ? 'Online' : 'Offline'}">
                     <span class="led-dot"></span>
-                    <span class="led-name">${t.name.replace('moli', '')}</span>
+                    <span class="led-name">${esc(String(t.name).replace('moli', ''))}</span>
                 </div>
             `).join('');
         }
@@ -281,9 +285,9 @@
                 let tooltip = `${s.name} (${s.ip}): ${s.online ? 'Online' : 'Offline'}`;
                 if (s.online) tooltip += `\nResponse: ${s.response_time_ms}ms`;
                 if (hasMetrics) tooltip += `\nCPU: ${Math.round(m.cpuPercent)}% | Mem: ${Math.round(m.memoryPercent)}% | Disk: ${Math.round(m.diskPercent)}%`;
-                return `<div class="server-led ${s.online ? 'online' : 'offline'}" title="${tooltip}">
+                return `<div class="server-led ${s.online ? 'online' : 'offline'}" title="${esc(tooltip)}">
                     <span class="led-dot"></span>
-                    <span class="led-name">${s.name}</span>
+                    <span class="led-name">${esc(s.name)}</span>
                 </div>`;
             }).join('');
         }
@@ -329,7 +333,7 @@
             };
             if (!confirm(`Send ${cmdNames[command] || command} to ${device}?`)) return;
 
-            fetch(`/api/commands/${device}`, {
+            fetch(`/api/commands/${encodeURIComponent(device)}`, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({command})
@@ -357,46 +361,56 @@
         function updateTurnstileCard(card, moli, gateLbl) {
             const statusClass = moli.status === 'locked' ? 'locked' : 'unlocked';
             const pistolActive = moli.pistol === 'On';
+            const num = v => Number(v) || 0;
             const isOnline = moli.online;
             const health = moli.health || {};
 
             card.className = `turnstile-card ${statusClass}${isOnline ? '' : ' offline'}`;
             card.innerHTML = `
-                ${gateLbl ? `<span class="card-gate-label">${gateLbl}</span>` : ''}
+                ${gateLbl ? `<span class="card-gate-label">${esc(gateLbl)}</span>` : ''}
                 <div class="card-header">
-                    <h3 class="card-title">${moli.friendlyName || moli.name}</h3>
-                    <span class="status-badge ${statusClass}">${moli.status}</span>
+                    <h3 class="card-title">${esc(moli.friendlyName || moli.name)}</h3>
+                    <span class="status-badge ${statusClass}">${statusClass}</span>
                 </div>
                 <div class="card-body">
                     <div class="card-row">
                         <span class="card-label">Pistol</span>
                         <span class="pistol-indicator ${pistolActive ? 'active' : ''}">
                             <span class="pistol-dot"></span>
-                            ${moli.pistol}
+                            ${pistolActive ? 'On' : 'Off'}
                         </span>
                     </div>
                     <div class="card-row">
                         <span class="card-label">Codes</span>
-                        <span class="codes-value">${moli.codes.toLocaleString()}</span>
+                        <span class="codes-value">${num(moli.codes).toLocaleString()}</span>
                     </div>
                     <div class="health-indicators">
                         <span class="health-chip ${health.scanner ? 'ok' : 'error'}" title="Scanner ${health.scanner ? 'Connected' : 'Disconnected'}">SCN</span>
-                        ${health.scanner_disconnects > 0 ? `<span class="health-warn" title="Disconnects: ${health.scanner_disconnects}, Reconnects: ${health.scanner_reconnects}">! ${health.scanner_disconnects}</span>` : ''}
+                        ${num(health.scanner_disconnects) > 0 ? `<span class="health-warn" title="Disconnects: ${num(health.scanner_disconnects)}, Reconnects: ${num(health.scanner_reconnects)}">! ${num(health.scanner_disconnects)}</span>` : ''}
                         <span class="health-chip ${health.display ? 'ok' : 'error'}" title="Display ${health.display ? 'Connected' : 'Disconnected'}">LCD</span>
                         <span class="health-chip ${health.network ? 'ok' : 'error'}" title="Network ${health.network ? 'OK' : 'Error'}">NET</span>
-                        ${health.cpu !== undefined ? `<span class="health-cpu" title="CPU Usage">${Math.round(health.cpu)}%</span>` : ''}
-                        ${health.temperature ? `<span class="health-temp" title="Temperature">${health.temperature}&deg;C</span>` : ''}
-                        <span class="health-time" title="Last update">${formatLastSeen(health.last_seen)}</span>
+                        ${health.cpu !== undefined ? `<span class="health-cpu" title="CPU Usage">${Math.round(num(health.cpu))}%</span>` : ''}
+                        ${health.temperature ? `<span class="health-temp" title="Temperature">${num(health.temperature)}&deg;C</span>` : ''}
+                        <span class="health-time" title="Last update">${esc(formatLastSeen(health.last_seen))}</span>
                     </div>
                 </div>
                 <div class="card-actions">
-                    <button onclick="sendCommand('${moli.name}', 'reboot')" title="Reboot Device">PWR</button>
-                    <button onclick="sendCommand('${moli.name}', 'restart_service')" title="Restart Service">RST</button>
-                    <button onclick="sendCommand('${moli.name}', 'lcd_init')" title="Reinit LCD">LCD</button>
-                    <button onclick="sendCommand('${moli.name}', 'shutdown')" class="btn-danger" title="Shutdown">OFF</button>
+                    <button data-command="reboot" title="Reboot Device">PWR</button>
+                    <button data-command="restart_service" title="Restart Service">RST</button>
+                    <button data-command="lcd_init" title="Reinit LCD">LCD</button>
+                    <button data-command="shutdown" class="btn-danger" title="Shutdown">OFF</button>
                 </div>
             `;
         }
+
+        // Command buttons: one listener for the whole grid. The device name is read from the
+        // card's data attribute, never written into an inline handler.
+        document.getElementById('turnstile-grid').addEventListener('click', function(e) {
+            const button = e.target.closest('button[data-command]');
+            if (!button) return;
+            const card = button.closest('.turnstile-card');
+            if (card && card.dataset.device) sendCommand(card.dataset.device, button.dataset.command);
+        });
 
         // Update connection status
         function setConnectionStatus(connected, apiOnline, message = '') {
@@ -442,7 +456,7 @@
                 section.className = 'gate-section';
                 section.dataset.gate = gateName;
                 section.innerHTML = `<div class="gate-header">
-                    <span class="gate-name">${gateName}</span>
+                    <span class="gate-name">${esc(gateName)}</span>
                     <span class="gate-count">${gateCount.toLocaleString()}</span>
                 </div>`;
                 const gateGrid = document.createElement('div');
@@ -494,7 +508,8 @@
 
             // Update each card by data-device attribute
             data.turnstiles.forEach(moli => {
-                const card = document.querySelector(`.turnstile-card[data-device="${moli.name}"]`);
+                const card = Array.from(document.querySelectorAll('.turnstile-card'))
+                    .find(c => c.dataset.device === moli.name);
                 if (card) {
                     const gateLbl = card.querySelector('.card-gate-label');
                     updateTurnstileCard(card, moli, gateLbl ? gateLbl.textContent : null);
@@ -506,6 +521,8 @@
         function fetchData() {
             fetch(url)
                 .then(response => {
+                    // Session expired: go back to the login page instead of showing stale data.
+                    if (response.status === 401) { window.location.href = '/login'; throw new Error('Session expired'); }
                     if (!response.ok) throw new Error('Network error');
                     return response.json();
                 })
@@ -537,7 +554,6 @@
         const searchBtn = document.getElementById('search-btn');
         function validateTicket() {
             const ticketCode = ticketInput.value.trim();
-            console.log(ticketCode);
             if (!ticketCode) return;
 
             fetch(`/api/ticket`, {

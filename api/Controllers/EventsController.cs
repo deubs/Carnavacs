@@ -1,11 +1,8 @@
-﻿using Carnavacs.Api.Controllers.Helpers;
+using Carnavacs.Api.Controllers.Helpers;
 using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 
 namespace Carnavacs.Api.Controllers
@@ -37,16 +34,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data.ToList();
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting all events");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting all events");
             }
 
@@ -69,16 +60,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data;
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting all events");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting all events");
             }
 
@@ -102,16 +87,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data;
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting event stats");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting event stats");
             }
 
@@ -134,16 +113,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data;
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting event stats");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting event stats");
             }
 
@@ -164,89 +137,11 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data;
             }
-            catch (SqlException ex)
+            catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting event by id");
-            }
-            catch (Exception ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting event by id");
-            }
-
-            return apiResponse;
-        }
-
-        [HttpPost]
-        [ApiExplorerSettings(IgnoreApi = true)]
-        public async Task<ApiResponse<string>> Add(Event Event)
-        {
-            var apiResponse = new ApiResponse<string>();
-
-            try
-            {
-                var data = await _unitOfWork.Events.AddAsync(Event);
-                apiResponse.Success = true;
-                apiResponse.Result = data;
-            }
-            catch (Exception ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "error adding event");
-            }
-
-            return apiResponse;
-        }
-
-        [HttpPut]
-        [ApiExplorerSettings(IgnoreApi = true)]
-        public async Task<ApiResponse<string>> Update(Event Event)
-        {
-            var apiResponse = new ApiResponse<string>();
-
-            try
-            {
-                var data = await _unitOfWork.Events.UpdateAsync(Event);
-                apiResponse.Success = true;
-                apiResponse.Result = data;
-            }
-            catch (Exception ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "error updating event");
-            }
-
-            return apiResponse;
-        }
-
-        [HttpDelete]
-        [ApiExplorerSettings(IgnoreApi = true)]
-        public async Task<ApiResponse<string>> Delete(int id)
-        {
-            var apiResponse = new ApiResponse<string>();
-
-            try
-            {
-                var data = await _unitOfWork.Events.DeleteAsync(id);
-                apiResponse.Success = true;
-                apiResponse.Result = data;
-            }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "error deleting event");
-            }
-            catch (Exception ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "error deleting event");
             }
 
             return apiResponse;

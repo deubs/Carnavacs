@@ -48,6 +48,7 @@ bin
 debug
 obj
 appSettings.json
+api/appsettings.json
 appsettings.Production.json
 firmware/server/config.ini
 *~
@@ -56,3 +57,30 @@ api/.playwright-mcp
 scripts/Abonos
 scripts/Sectores
 "dashboard/.env.local"  
+
+# secrets and local-only material
+.env.*
+!.env.example
+id_rsa*
+id_ed25519*
+*.key
+firmware/server/ssh-keys/
+firmware/server/pkg/
+firmware/server/paramiko
+firmware/server/pyodbc
+firmware/server/configparser
+firmware/device.env
+python_dashboard/api_server/webauthn_credentials.json*
+python_dashboard/api_server/*.sqlite3*
+claude.hist.txt
+
+# editor backups
+*.un~
+
+# unrelated checkouts kept beside the repo
+/quentro/
+/dashboard/
+
+# security review and remediation plan: keep local until the P0 items are deployed
+docs/REVIEW-*.md
+docs/PLAN.md

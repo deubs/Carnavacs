@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(**/appsettings.json)",
+      "Read(**/appsettings.Production.json)",
+      "Read(**/.env)",
+      "Read(**/.env.*.local)",
+      "Read(**/dashboard.env)",
+      "Read(**/molinete.env)",
+      "Read(**/firmware/server/config.ini)",
+      "Read(**/firmware/server/ssh-keys/**)",
+      "Read(**/firmware/server/pkg/**)",
+      "Read(**/*.pem)",
+      "Read(**/id_rsa*)",
+      "Read(**/id_ed25519*)",
+      "Read(**/webauthn_credentials.json)",
+      "Read(**/*.sqlite3)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ]
+  }
+}

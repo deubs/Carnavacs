@@ -1,76 +1,118 @@
-﻿using Carnavacs.Api.Controllers.Helpers;
 using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
+using Carnavacs.Api.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Logging;
-using Serilog.Core;
-using System.Diagnostics;
-using System.Text;
-using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Carnavacs.Api.Controllers
 {
-
+    [Authorize(Policy = "RequireApiKey")]
     public class TicketController : BaseApiController
     {
+        /// <summary>
+        /// Header a device sends with a value that is unique per scan and repeated on retries.
+        /// </summary>
+        public const string RequestIdHeader = "X-Request-Id";
+        private static readonly TimeSpan IdempotencyWindow = TimeSpan.FromSeconds(60);
+        private const int MaxCodeLength = 128;
+
         private readonly IUnitOfWork _unitOfWork;
         private readonly ILogger<TicketController> _logger;
         private readonly IConfiguration _configuration;
-        private static readonly HttpClient _httpClient = new HttpClient();
-        private readonly string _dashboardUrl;
+        private readonly IMemoryCache _cache;
+        private readonly DashboardNotifier _dashboard;
 
-        public TicketController(IUnitOfWork unitOfWork, ILogger<TicketController> logger, IConfiguration configuration)
+        public TicketController(IUnitOfWork unitOfWork, ILogger<TicketController> logger, IConfiguration configuration,
+            IMemoryCache cache, DashboardNotifier dashboard)
         {
             this._unitOfWork = unitOfWork;
             this._logger = logger;
             _configuration = configuration;
-            _dashboardUrl = Environment.GetEnvironmentVariable("DASHBOARD_URL") ?? "http://192.168.40.251:5000";
+            _cache = cache;
+            _dashboard = dashboard;
         }
-
 
         [HttpPost("Validate")]
         [EndpointName("ValidateTicket")]
         [EndpointSummary("Validate a ticket and return result")]
         [EndpointDescription("Check if ticket is valid or not, and mark as used")]
-        //[Authorize(Policy = "RequireApiKey")]
         public async Task<ApiResponse<TicketValidationResult>> Validate(string code)
         {
-            var apiResponse = new ApiResponse<TicketValidationResult> { Success=true };
+            if (!IsUsableCode(code))
+                return InvalidCode();
 
-            /// True to mark the ticket as used and prevent reuse; false for a read-only validation
-            bool persist = _configuration.GetValue<bool>("Persist");
             string? clientIP = getClientIP();
+            string? requestId = Request.Headers[RequestIdHeader].FirstOrDefault();
+
+            // Without a request id there is nothing safe to deduplicate on.
+            if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 64)
+                return await ValidateOnceAsync(code, clientIP);
+
+            // A device that did not get the answer (timeout, lost packet) retries with the same
+            // request id. The retry must get the answer of the first attempt: the ticket was
+            // already burned by it, so validating again would refuse a legitimate holder.
+            // The task itself is cached so a retry that arrives while the first attempt is still
+            // running waits for it instead of racing it.
+            string cacheKey = $"validate|{clientIP}|{code}|{requestId}";
+            var pending = _cache.GetOrCreate(cacheKey, entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = IdempotencyWindow;
+                return ValidateOnceAsync(code, clientIP);
+            })!;
+
+            var response = await pending;
+            if (!response.Success)
+                _cache.Remove(cacheKey); // let the next retry run again after a failure
+            return response;
+        }
+
+        private async Task<ApiResponse<TicketValidationResult>> ValidateOnceAsync(string code, string? clientIP)
+        {
+            var apiResponse = new ApiResponse<TicketValidationResult> { Success = true };
+
+            // True to mark the ticket as used and prevent reuse; false for a read-only validation
+            bool persist = _configuration.GetValue<bool>("Persist");
 
             try
             {
                 // readOnly: false - this burns the ticket in Quentro API
-                apiResponse.Result = await _unitOfWork.Tickets.ValidateAsync(code, readOnly: false, deviceId: clientIP);
+                var result = await _unitOfWork.Tickets.ValidateAsync(code, readOnly: false, deviceId: clientIP);
 
-                if (apiResponse.Result.Persist && persist)
+                if (result.Persist && persist)
                 {
-                    if (apiResponse.Result.IsQuentro)
+                    if (result.IsQuentro)
                     {
                         // Quentro ticket: already burned by API, just log the read with ticket type for sector stats
-                        await _unitOfWork.Tickets.LogQuentroAsync(code, clientIP, apiResponse.Result.TicketStatus, apiResponse.Result.TicketType);
+                        await _unitOfWork.Tickets.LogQuentroAsync(code, clientIP, result.TicketStatus, result.TicketType);
                     }
                     else
                     {
                         // Old system ticket: mark as used and log
-                        await _unitOfWork.Tickets.UseAsync(code, clientIP);
+                        bool granted = await _unitOfWork.Tickets.UseAsync(code, clientIP, result);
+                        if (!granted)
+                        {
+                            // Another device burned the ticket between the check and the update.
+                            _logger.LogWarning("Ticket {TicketId} was used concurrently; entry refused at {Device}", result.TicketId, clientIP);
+                            result.TicketStatus = TicketStatus.Used;
+                            result.M1 = "INVALIDA";
+                            result.M2 = "USADA";
+                        }
                     }
                     _unitOfWork.Commit();
                 }
 
+                apiResponse.Result = result;
+
                 // Notify dashboard (fire-and-forget, don't block validation response)
-                _ = NotifyDashboardAsync(code, clientIP, apiResponse.Result);
+                _ = _dashboard.NotifyAsync(code, clientIP, result);
             }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
                 apiResponse.Message = "Unexpected Exception";
+                apiResponse.Result = null;
                 _logger.LogError(ex, "Error validating ticket");
             }
 
@@ -78,12 +120,14 @@ namespace Carnavacs.Api.Controllers
         }
 
         [HttpPost("Verify")]
-        //[Authorize(Policy = "RequireApiKey")]
         [EndpointName("VerifyTicket")]
         [EndpointSummary("Check ticket status and return result")]
         [EndpointDescription("Check if ticket is valid or not, readonly, doesn't change status")]
         public async Task<ApiResponse<TicketValidationResult>> Verify(string code)
         {
+            if (!IsUsableCode(code))
+                return InvalidCode();
+
             var apiResponse = new ApiResponse<TicketValidationResult> { Success = true };
 
             try
@@ -101,42 +145,18 @@ namespace Carnavacs.Api.Controllers
             return apiResponse;
         }
 
-        private async Task NotifyDashboardAsync(string code, string? deviceIP, TicketValidationResult result)
+        private static bool IsUsableCode(string? code) =>
+            !string.IsNullOrWhiteSpace(code) && code.Length <= MaxCodeLength;
+
+        private static ApiResponse<TicketValidationResult> InvalidCode() => new()
         {
-            try
+            Success = true,
+            Result = new TicketValidationResult
             {
-                // Map TicketStatus to dashboard status
-                var status = result.TicketStatus.Name switch
-                {
-                    "OK" or "Emmited" => "success",
-                    "Used" => "already_used",
-                    _ => "invalid"
-                };
-
-                var payload = new
-                {
-                    code = code,
-                    device = deviceIP,
-                    deviceName = deviceIP,  // Dashboard will map IP to device name
-                    gateName = result.Gate ?? "",
-                    status = status,
-                    message = result.M1 ?? result.TicketStatus.Name,
-                    timestamp = DateTime.UtcNow.ToString("o")
-                };
-
-                var content = new StringContent(
-                    JsonSerializer.Serialize(payload),
-                    Encoding.UTF8,
-                    "application/json"
-                );
-
-                await _httpClient.PostAsync($"{_dashboardUrl}/api/ticket-event", content);
+                TicketStatus = TicketStatus.NotFound,
+                M1 = "ENTRADA",
+                M2 = "NO ENCONTRADA"
             }
-            catch
-            {
-                // Don't fail validation if dashboard notification fails
-            }
-        }
-
+        };
     }
 }

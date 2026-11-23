@@ -10,10 +10,36 @@
   "ConnectionStrings": {
     "Carnaval": "[sql server connection string]"
   },
-  "SecretKeys": {
-    "ApiKey": "[main api key]",
-    "ApiKeySecondary": "[comma separated api keys]",
-    "UseSecondaryKey": true
+  "ApiKeys": {
+    "dashboard": "[random key, 32+ characters, for the dashboard server]",
+    "turnstiles": "[random key, 32+ characters; or one entry per device: tango01, tango02, ...]"
+  },
+  "Auth": {
+    "AllowedRoles": [ "[role name from table Roles that may log in to the dashboard]" ]
+  },
+  "Jwt": {
+    "Key": "[random signing key, 32+ characters]",
+    "Issuer": "carnavacs-api"
+  },
+  "Membership": {
+    "ValidationKey": "[hex validationKey of the legacy ASP.NET membership site]"
+  },
+  "QuentroApi": {
+    "Servers": [ "http://192.168.40.102:8080", "http://192.168.40.103:8080" ],
+    "TimeoutSeconds": 2
+  },
+  "TicketApi": {
+    "Sync": false,
+    "IntervalSeconds": 5,
+    "BaseUrl": "[ticketek api url]",
+    "ApiKey": "[ticketek api key]"
+  },
+  "Dashboard": {
+    "Url": "http://192.168.40.244",
+    "EventKey": "[same value as API_EVENT_KEY on the dashboard server]"
+  },
+  "Cors": {
+    "Origins": []
   },
   "Serilog": {
     "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File" ],
@@ -32,11 +58,11 @@
           "path": "/logs/log-.txt",
           "rollingInterval": "Day",
           "rollOnFileSizeLimit": true,
+          "retainedFileCountLimit": 60,
           "formatter": "Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact"
         }
       }
     ],
     "Enrich": [ "FromLogContext", "WithMachineName", "WithThreadId" ]
   }
-
 }

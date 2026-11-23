@@ -74,9 +74,9 @@ if (-not $SkipIIS) {
     Write-Warn "Skipping IIS installation"
 }
 
-# Step 2: Install .NET 9.0 Runtime and Hosting Bundle
+# Step 2: Install .NET 10 Runtime and Hosting Bundle
 if (-not $SkipDotNet) {
-    Write-Info "`n📦 Checking .NET 9.0..."
+    Write-Info "`n📦 Checking .NET 10..."
     try {
         # Check if dotnet is installed
         $dotnetPath = Get-Command dotnet -ErrorAction SilentlyContinue
@@ -87,28 +87,28 @@ if (-not $SkipDotNet) {
             
             # Check for ASP.NET Core runtime
             $runtimes = dotnet --list-runtimes
-            $hasAspNetCore9 = $runtimes | Select-String "Microsoft.AspNetCore.App 9."
+            $hasAspNetCore10 = $runtimes | Select-String "Microsoft.AspNetCore.App 10."
             
-            if ($hasAspNetCore9) {
-                Write-Success "✅ .NET 9.0 ASP.NET Core Runtime found"
+            if ($hasAspNetCore10) {
+                Write-Success "✅ .NET 10 ASP.NET Core Runtime found"
             } else {
-                Write-Warn "⚠️  .NET 9.0 ASP.NET Core Runtime not found"
-                Write-Info "Please install the ASP.NET Core 9.0 Hosting Bundle:"
-                Write-Info "https://dotnet.microsoft.com/download/dotnet/9.0"
+                Write-Warn "⚠️  .NET 10 ASP.NET Core Runtime not found"
+                Write-Info "Please install the ASP.NET Core 10.0 Hosting Bundle:"
+                Write-Info "https://dotnet.microsoft.com/download/dotnet/10.0"
                 Write-Info ""
-                Write-Info "Download: ASP.NET Core Runtime 9.0.x - Windows Hosting Bundle Installer"
+                Write-Info "Download: ASP.NET Core Runtime 10.0.x - Windows Hosting Bundle Installer"
             }
         } else {
             Write-Warn "⚠️  .NET SDK not found"
             Write-Info ""
-            Write-Info "Please install .NET 9.0 SDK or Runtime:"
-            Write-Info "https://dotnet.microsoft.com/download/dotnet/9.0"
+            Write-Info "Please install .NET 10 SDK or Runtime:"
+            Write-Info "https://dotnet.microsoft.com/download/dotnet/10.0"
             Write-Info ""
             Write-Info "For production servers, download:"
-            Write-Info "  - ASP.NET Core Runtime 9.0.x - Windows Hosting Bundle Installer"
+            Write-Info "  - ASP.NET Core Runtime 10.0.x - Windows Hosting Bundle Installer"
             Write-Info ""
             Write-Info "For development machines, download:"
-            Write-Info "  - .NET 9.0 SDK"
+            Write-Info "  - .NET 10 SDK"
             Write-Info ""
             Write-Info "After installation, restart this script."
         }

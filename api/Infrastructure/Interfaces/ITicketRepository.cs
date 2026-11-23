@@ -1,4 +1,4 @@
-﻿using Carnavacs.Api.Domain.Entities;
+using Carnavacs.Api.Domain.Entities;
 
 namespace Carnavacs.Api.Infrastructure.Interfaces
 {
@@ -10,8 +10,10 @@ namespace Carnavacs.Api.Infrastructure.Interfaces
         /// Mark ticket as used, or count retry if already used
         /// </summary>
         /// <param name="code">Ticket code (barcode or qr)</param>
-        /// <returns></returns>
-        Task UseAsync(string code, string? device);
+        /// <param name="device">Device identifier that read the ticket</param>
+        /// <param name="validation">Result of the validation that preceded this call</param>
+        /// <returns>false when the ticket was granted as "enabled" but another scan burned it first</returns>
+        Task<bool> UseAsync(string code, string? device, TicketValidationResult validation);
 
         /// <summary>
         /// Log a Quentro ticket validation (ticket already burned by Quentro API)
