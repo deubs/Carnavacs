@@ -107,9 +107,19 @@ every night in `Eventos` has `ShowName` equal to Ticketek's show name.
 
 ## 5. Deploy
 
+Get the cluster's kubeconfig into its own file (never merge it into `~/.kube/config`, which may
+belong to another cluster), with the server address changed from 127.0.0.1 to linjack:
+
 ```bash
-NODES="linjack pc101" deploy/k8s/deploy.sh
+ssh root@linjack cat /etc/rancher/k3s/k3s.yaml | sed 's#https://127.0.0.1:6443#https://192.168.40.244:6443#' > ~/.kube/carnaval.yaml
+chmod 600 ~/.kube/carnaval.yaml
+KUBECONFIG=~/.kube/carnaval.yaml NODES="linjack pc101" deploy/k8s/deploy.sh
 ```
+
+`deploy.sh` refuses to run unless kubectl points at `https://192.168.40.244:6443` (`API_SERVER` to change it).
+Until pc101 joins, use `NODES=linjack`: both API replicas run on linjack (no node failover yet); when the agent
+joins, `kubectl -n carnaval rollout restart deployment/api` spreads them. The API pods stay not-ready
+(503) until SQL Server accepts the login (question 5) and the 2027 migration is applied.
 
 It builds both images tagged with the commit, streams them into each node's containerd over ssh
 (nothing is pushed to a registry), creates/updates the two secrets, applies the manifests and waits.

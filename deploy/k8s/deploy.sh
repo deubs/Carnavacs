@@ -25,6 +25,15 @@ if ! git diff --quiet HEAD -- api python_dashboard; then
 fi
 TAG=$(git rev-parse --short=12 HEAD)
 
+# kubectl must point at the venue cluster: a default ~/.kube/config may belong to another cluster.
+API_SERVER=${API_SERVER:-https://192.168.40.244:6443}
+current=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)
+if [ "$current" != "$API_SERVER" ]; then
+    echo "kubectl points at '${current:-nothing}', not $API_SERVER." >&2
+    echo "Use the venue kubeconfig: KUBECONFIG=~/.kube/carnaval.yaml $0 (or set API_SERVER)." >&2
+    exit 1
+fi
+
 for f in "$API_CONFIG" "$DASHBOARD_ENV"; do
     [ -r "$f" ] || { echo "Missing $f (see api/appsettings.json.sample, python_dashboard/.env.example)" >&2; exit 1; }
 done
