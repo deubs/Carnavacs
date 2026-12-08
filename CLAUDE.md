@@ -42,6 +42,7 @@ docker run -d --name carnaval-mssql-test -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='
   -p 127.0.0.1:14333:1433 mcr.microsoft.com/mssql/server:2022-latest
 CARNAVAL_TEST_SQL="Server=127.0.0.1,14333;User Id=sa;Password=<throwaway>;TrustServerCertificate=true;Encrypt=false" \
   dotnet test api/Carnavacs.Api.sln
+# Add CARNAVAL_TEST_SQL_COMPAT=160 to run them at SQL Server 2022's level (default 110 = production 2012).
 
 # Dashboard and firmware (run the two suites separately)
 python3 -m venv .venv && .venv/bin/pip install -r python_dashboard/requirements-dev.txt structlog

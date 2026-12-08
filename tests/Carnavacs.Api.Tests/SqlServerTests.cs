@@ -28,6 +28,8 @@ public sealed class SqlServerFixture : IAsyncLifetime
     private string? _master;
     private string _database = "";
 
+    public int CompatibilityLevel { get; private set; } = 110;
+
     public async Task InitializeAsync()
     {
         _master = Environment.GetEnvironmentVariable(EnvVar);
@@ -35,10 +37,15 @@ public sealed class SqlServerFixture : IAsyncLifetime
             return;
 
         _database = "carnaval_test_" + Guid.NewGuid().ToString("N")[..12];
+        if (!int.TryParse(Environment.GetEnvironmentVariable("CARNAVAL_TEST_SQL_COMPAT") ?? "110", out int level)
+            || level is < 110 or > 170)
+            throw new InvalidOperationException("CARNAVAL_TEST_SQL_COMPAT must be a compatibility level (110-170)");
+        CompatibilityLevel = level;
         await using (var master = new SqlConnection(_master))
             // Production is SQL Server 2012 (instance SQL2012): compatibility level 110 makes newer
-            // T-SQL fail here as it would there.
-            await master.ExecuteAsync($"CREATE DATABASE [{_database}]; ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = 110;");
+            // T-SQL fail here as it would there. CARNAVAL_TEST_SQL_COMPAT=160 checks the planned
+            // move to SQL Server 2022. Collation as in production.
+            await master.ExecuteAsync($"CREATE DATABASE [{_database}] COLLATE SQL_Latin1_General_CP1_CI_AS; ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = {CompatibilityLevel};");
 
         ConnectionString = new SqlConnectionStringBuilder(_master) { InitialCatalog = _database }.ConnectionString;
         string dir = Path.Combine(AppContext.BaseDirectory, "Sql");
@@ -398,10 +405,11 @@ public class SqlServerTests : IClassFixture<SqlServerFixture>
     }
 
     [SqlFact]
-    public async Task Test_database_behaves_like_sql_server_2012()
+    public async Task Test_database_has_the_configured_compatibility_and_collation()
     {
         using var c = Open();
-        Assert.Equal(110, await c.QuerySingleAsync<int>("SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME()"));
+        Assert.Equal(_db.CompatibilityLevel, await c.QuerySingleAsync<int>("SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME()"));
+        Assert.Equal("SQL_Latin1_General_CP1_CI_AS", await c.QuerySingleAsync<string>("SELECT CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))"));
     }
 
     [SqlFact]
