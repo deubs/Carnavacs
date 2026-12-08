@@ -7,6 +7,17 @@ namespace Carnavacs.Api.Domain.Entities
         public string Timestamp { get; set; } = string.Empty;
         public SystemInfo? System { get; set; }
         public DatabaseInfo? Database { get; set; }
+        public TicketekSyncInfo? Ticketek { get; set; }
+    }
+
+    public class TicketekSyncInfo
+    {
+        public bool Enabled { get; set; }
+        public string? ShowName { get; set; }
+        public DateTime? LastSuccessUtc { get; set; }
+        public DateTime? LastAttemptUtc { get; set; }
+        public int LastTicketCount { get; set; }
+        public string? LastError { get; set; }
     }
 
     public class SystemInfo
@@ -23,6 +34,7 @@ namespace Carnavacs.Api.Domain.Entities
     public class DatabaseInfo
     {
         public bool Connected { get; set; }
+        public bool SchemaReady { get; set; }
         public int ResponseTimeMs { get; set; }
     }
 }

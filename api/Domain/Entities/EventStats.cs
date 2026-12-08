@@ -12,8 +12,13 @@ namespace Carnavacs.Api.Domain.Entities
 
         public int RemainingTickets => TotalTickets - UsedTickets;
 
-        // Quentro tickets (public sales)
-        public int QuentroUsed => TicketStats.Where(s => s.StatusId == 5 && s.Source == "quentro").Sum(s => s.Total);
+        // Public sales logged by code (Ticketek; Quentro in the 2026 season)
+        public int ExternalUsed => TicketStats.Where(s => s.StatusId == 5 && s.Source == "external").Sum(s => s.Total);
+
+        // Ticketek tickets of the night: sold (active) and entered (burned)
+        public int TicketekSold { get; set; }
+        public int TicketekUsed { get; set; }
+        public int TicketekRemaining => Math.Max(0, TicketekSold - TicketekUsed);
 
         // Collaborator tickets (legacy system)
         public int CollaboratorUsed => TicketStats.Where(s => s.StatusId == 5 && s.Source == "collaborator").Sum(s => s.Total);

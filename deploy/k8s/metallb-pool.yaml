@@ -1,0 +1,19 @@
+# Virtual IPs on the venue LAN, announced by MetalLB in L2 mode (ARP) from a healthy node.
+# CONFIRM both addresses are free (no DHCP lease, no device) before applying.
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: carnaval-lan
+  namespace: metallb-system
+spec:
+  addresses:
+    - 192.168.40.110-192.168.40.111
+  autoAssign: false
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: carnaval-lan
+  namespace: metallb-system
+spec:
+  ipAddressPools: [carnaval-lan]

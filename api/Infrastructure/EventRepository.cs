@@ -45,22 +45,18 @@ namespace Carnavacs.Api.Infrastructure
             if (ev == null)
                 return new List<Sector>();
 
-            // Legacy query for TicketekTickets + Ventas (old system)
-            string legacySectorStat = @"SELECT SUBSTRING(section,1,charindex('F',section, 1)-1) Name, count(*) as Total,
-                                         sum(case when estadoqrfk in (2,4)  then 0 else 1 end) as Readed
-                                         FROM TicketekTickets t
-                                         INNER JOIN AccesosEntradasQR qr on convert(varchar, t.barcode) =qr.QRCodigo
-                                         INNER JOIN Ventas v on qr.ventaFk=v.id
-                                         where status=1 and charindex('F',section, 1)>0 and v.eventofk=@eventFk
-                                         group by substring(section,1,charindex('F',section, 1)-1)
-                                         union
-                                         select 'Popular', count(*), ISNULL(SUM(CASE WHEN estadoqrfk in (2,4) then 0 else 1 end),0) as cant2 from TicketekTickets t
-                                         INNER JOIN AccesosEntradasQR qr on convert(varchar, t.barcode) =qr.QRCodigo
-                                         INNER JOIN Ventas v on qr.ventaFk=v.id
-                                         where status=1 and charindex('F',section, 1)=0 and v.eventofk=@eventFk";
+            // Ticketek (2025 onwards): sold = active tickets of the night's show, read = burned.
+            // Sector = section up to the row marker 'F' ("PLATEA AF12" -> "PLATEA A"), else Popular.
+            string ticketekSectorStat = @"SELECT s.Name, COUNT(*) AS Total, SUM(CASE WHEN s.UsedAt IS NULL THEN 0 ELSE 1 END) AS Readed
+                                          FROM (SELECT CASE WHEN CHARINDEX('F', Section) > 1
+                                                            THEN RTRIM(LEFT(Section, CHARINDEX('F', Section) - 1))
+                                                            ELSE 'Popular' END AS Name, UsedAt
+                                                FROM TicketekTickets
+                                                WHERE Showname = @show AND Status = 1) s
+                                          GROUP BY s.Name";
 
-            // Quentro query for new system tickets from QREntradasLecturas
-            // EstadoQrFk = 5 means "Ingreso" (successfully entered)
+            // Quentro (2026 season): reads logged by code. Ticketek reads are logged the same
+            // way, so codes that are Ticketek barcodes are left out to avoid counting them twice.
             string quentroSectorStat = @"SELECT
                                     ISNULL(l.TicketType, 'Sin Sector') as Name,
                                     COUNT(*) as Total,
@@ -69,12 +65,11 @@ namespace Carnavacs.Api.Infrastructure
                                   WHERE l.QuentroCode IS NOT NULL
                                     AND l.EstadoQrFk = 5
                                     AND CAST(l.Fecha AS DATE) = CAST(@eventDate AS DATE)
+                                    AND NOT EXISTS (SELECT 1 FROM TicketekTickets t
+                                                    WHERE CONVERT(varchar(20), t.Barcode) = l.QuentroCode)
                                   GROUP BY l.TicketType";
 
-            // Get legacy results
-            var legacyResult = await Connection.QueryAsync<Sector>(legacySectorStat, new { eventFk = ev.Id }, Transaction);
-
-            // Get Quentro results
+            var legacyResult = await Connection.QueryAsync<Sector>(ticketekSectorStat, new { show = ev.ShowName ?? "" }, Transaction);
             var quentroResult = await Connection.QueryAsync<Sector>(quentroSectorStat, new { eventDate = ev.Fecha }, Transaction);
 
             // Combine both results
@@ -83,7 +78,6 @@ namespace Carnavacs.Api.Infrastructure
 
             return combinedResult.OrderBy(s => s.Name).ToList();
         }
-
         public Task<string> AddAsync(Event entity)
         {
             throw new NotImplementedException();
@@ -112,15 +106,15 @@ namespace Carnavacs.Api.Infrastructure
             // Gates open 2-3 hours before Fecha and close at FechaFin
             // This prevents mixing tickets from consecutive events
 
-            // Split counts by source: quentro (QuentroCode not null) vs collaborator (legacy)
+            // Split counts by source: external (Ticketek/Quentro, logged by code) vs collaborator (legacy)
             string statsQuery = @"SELECT COUNT(*) as Total, qre.EstadoQrFk as StatusId, s.Nombre as StatusName,
-                                         CASE WHEN qre.QuentroCode IS NOT NULL THEN 'quentro' ELSE 'collaborator' END as Source
+                                         CASE WHEN qre.QuentroCode IS NOT NULL THEN 'external' ELSE 'collaborator' END as Source
                                   FROM QREntradasLecturas qre
                                   INNER JOIN EstadosQR s ON qre.EstadoQrFk = s.Id
                                   WHERE qre.Fecha >= @fechaInicio
                                     AND qre.Fecha <= @fechaFin
                                   GROUP BY qre.EstadoQrFk, s.Nombre,
-                                           CASE WHEN qre.QuentroCode IS NOT NULL THEN 'quentro' ELSE 'collaborator' END";
+                                           CASE WHEN qre.QuentroCode IS NOT NULL THEN 'external' ELSE 'collaborator' END";
 
             var r = await Connection.QueryAsync<TicketStat>(statsQuery, new { fechaInicio = ev.Fecha.Subtract(TimeSpan.FromMinutes(600)), fechaFin = ev.FechaFin }, Transaction);
             stats.TicketStats = r.ToList();
@@ -161,6 +155,14 @@ namespace Carnavacs.Api.Infrastructure
                                                     WHERE e.EstadoQrFk = 2 AND v.eventofk <= @eventFk
                                                   ) AS remaining";
             stats.CollaboratorRemaining = await Connection.ExecuteScalarAsync<int>(collaboratorRemainingQuery, new { eventFk = ev.Id }, Transaction);
+
+            // Ticketek tickets sold for this night and how many have entered.
+            var ticketek = await Connection.QuerySingleAsync<(int Sold, int Used)>(
+                @"SELECT COUNT(*), ISNULL(SUM(CASE WHEN UsedAt IS NULL THEN 0 ELSE 1 END), 0)
+                  FROM TicketekTickets WHERE Showname = @show AND Status = 1",
+                new { show = ev.ShowName ?? "" }, Transaction);
+            stats.TicketekSold = ticketek.Sold;
+            stats.TicketekUsed = ticketek.Used;
 
             return stats;
         }

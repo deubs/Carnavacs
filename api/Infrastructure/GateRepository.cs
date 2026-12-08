@@ -108,16 +108,17 @@ namespace Carnavacs.Api.Infrastructure
         internal async Task<int> LogEntryAsync(TicketLog log)
         {
 
-            string insertQuery = @"INSERT INTO dbo.[QREntradasLecturas] (QrEntradaFk, Fecha, EstadoQrFk, AccesoDispositivoFk, QuentroCode, TicketType)
+            string insertQuery = @"INSERT INTO dbo.[QREntradasLecturas] (QrEntradaFk, Fecha, EstadoQrFk, AccesoDispositivoFk, QuentroCode, TicketType, RequestId)
                         OUTPUT INSERTED.[Id]
-                        VALUES(@qrId, @dt, @ticketStatusId, @deviceId, @quentroCode, @ticketType);";
+                        VALUES(@qrId, @dt, @ticketStatusId, @deviceId, @quentroCode, @ticketType, @requestId);";
             return await Connection.QuerySingleAsync<int>(insertQuery, new {
                 qrId = log.QrEntradaFk,
                 dt = log.Fecha,
                 ticketStatusId = log.EstadoQrFk,
                 deviceId = log.AccesoDispositivoFk,
                 quentroCode = log.QuentroCode,
-                ticketType = log.TicketType}, Transaction);
+                ticketType = log.TicketType,
+                requestId = log.RequestId}, Transaction);
 
         }
     }

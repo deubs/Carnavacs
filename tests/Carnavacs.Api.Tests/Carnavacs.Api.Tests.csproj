@@ -22,4 +22,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Sql\*.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\scripts\Schema\*.sql" Link="Sql\Schema\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\scripts\Migrations\*.sql" Link="Sql\Migrations\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

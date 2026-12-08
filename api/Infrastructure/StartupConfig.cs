@@ -27,9 +27,21 @@ namespace Carnavacs.Api.Infrastructure
             if (!IsHex(config["Membership:ValidationKey"]))
                 errors.Add("Membership:ValidationKey is missing or is not a hex string");
 
-            var servers = config.GetSection("QuentroApi:Servers").Get<string[]>();
-            if (servers == null || servers.Length == 0)
-                errors.Add("QuentroApi:Servers must list at least one Quentro box URL");
+            if (config.GetValue<bool?>("QuentroApi:Enabled") ?? false)
+            {
+                var servers = config.GetSection("QuentroApi:Servers").Get<string[]>();
+                if (servers == null || servers.Length == 0)
+                    errors.Add("QuentroApi:Enabled is true but QuentroApi:Servers lists no Quentro box URL");
+            }
+
+            if (config.GetValue<bool>("TicketApi:Sync"))
+            {
+                if (!Uri.TryCreate(config["TicketApi:BaseUrl"], UriKind.Absolute, out var url)
+                    || (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp))
+                    errors.Add("TicketApi:Sync is true but TicketApi:BaseUrl is not an http(s) URL");
+                if (string.IsNullOrWhiteSpace(config["TicketApi:ApiKey"]))
+                    errors.Add("TicketApi:Sync is true but TicketApi:ApiKey is missing");
+            }
 
             if (errors.Count > 0)
                 throw new InvalidOperationException(

@@ -419,3 +419,30 @@ def test_pages_load_no_third_party_resources_and_escape_dynamic_values(operator)
     assert 'onclick="sendCommand(' not in page
     for name in ('vendor/socket.io.js', 'vendor/html5-qrcode.min.js'):
         assert operator.get(f'/static/{name}').status_code == 200
+
+
+def test_header_stats_come_from_ticketek(monkeypatch):
+    monkeypatch.setattr(srv, 'fetch_current_event', lambda: {'nombre': 'Noche 1'})
+    monkeypatch.setattr(srv, 'fetch_event_stats', lambda: {
+        'externalUsed': 120, 'ticketekSold': 500, 'ticketekUsed': 118, 'ticketekRemaining': 382,
+        'collaboratorUsed': 30, 'collaboratorRemaining': 70, 'gates': []})
+    srv.quentro_stats.clear()
+
+    with srv.app.test_request_context('/'):
+        data = srv.dashboard_data.__wrapped__()  # skip @login_required
+
+    assert data['stats']['ticketekSold'] == 500
+    assert data['stats']['ticketekUsed'] == 118
+    assert data['stats']['ticketekRemaining'] == 382
+    assert data['stats']['externalUsed'] == 120
+    assert data['quentro']['connected'] is False
+
+
+def test_quentro_box_is_not_contacted_by_default(monkeypatch):
+    started = []
+    monkeypatch.setattr(srv, 'QUENTRO_BOX_URL', '')
+    monkeypatch.setattr(srv.threading, 'Thread',
+                        lambda target, **kw: type('T', (), {'start': lambda self: started.append(kw.get('name'))})())
+    srv.start_background_tasks()
+    assert 'QuentroBox' not in started
+    assert 'ServerHealth' in started

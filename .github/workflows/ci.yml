@@ -11,12 +11,34 @@ permissions:
 jobs:
   api:
     runs-on: ubuntu-latest
+    env:
+      # Throwaway password for the throwaway service container below (not a secret).
+      SA_PASSWORD: Ci-${{ github.run_id }}-Sql!
+    services:
+      # The SQL tests (SqlServerTests) create their own database here: ticket burn under
+      # concurrency, sp_getapplock, the Ticketek sync MERGE, stats and login queries.
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Ci-${{ github.run_id }}-Sql!
+          TZ: America/Argentina/Buenos_Aires
+        ports: ["1433:1433"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test
+      - name: Wait for SQL Server
+        run: |
+          for i in $(seq 1 60); do
+            (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && sleep 5 && exit 0
+            sleep 2
+          done
+          echo "SQL Server did not start" && exit 1
+      - name: Test (including SQL Server)
+        env:
+          CARNAVAL_TEST_SQL: Server=127.0.0.1,1433;User Id=sa;Password=${{ env.SA_PASSWORD }};TrustServerCertificate=true;Encrypt=false
         run: dotnet test api/Carnavacs.Api.sln
       - name: Vulnerable packages
         run: |

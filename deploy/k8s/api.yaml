@@ -1,0 +1,132 @@
+# C# API: two replicas, one per node, behind a LoadBalancer VIP (MetalLB) the turnstiles call.
+#
+# Configuration: Secret "api-config" with key appsettings.json (never in git), created with
+#   kubectl -n carnaval create secret generic api-config --from-file=appsettings.json=/etc/carnaval/api.appsettings.json
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: carnaval
+  labels: { app.kubernetes.io/name: carnaval-api }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: carnaval-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: carnaval-api }
+      annotations:
+        # Bumped by deploy.sh when the config secret changes, so pods pick it up.
+        carnaval/config-hash: "API_CONFIG_HASH"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Losing one node must leave a replica on the other.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: carnaval-api }
+      # Fail over quickly when a node dies during a night (default is 300 s).
+      tolerations:
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 20 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 20 }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: api
+          image: carnaval-api:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: ASPNETCORE_ENVIRONMENT, value: Production }
+            # Events are stored in local time (Windows SQL Server); containers default to UTC.
+            - { name: TZ, value: America/Argentina/Buenos_Aires }
+            - { name: DOTNET_gcServer, value: "0" }
+          volumeMounts:
+            - { name: config, mountPath: /app/appsettings.json, subPath: appsettings.json, readOnly: true }
+            - { name: logs, mountPath: /logs }
+            - { name: tmp, mountPath: /tmp }
+          startupProbe:
+            httpGet: { path: /api/Health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /api/Health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Not ready while SQL Server does not answer: the VIP stops sending turnstiles here.
+          readinessProbe:
+            httpGet: { path: /api/Health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: config
+          secret: { secretName: api-config }
+        - name: logs
+          emptyDir: { sizeLimit: 512Mi }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  namespace: carnaval
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: carnaval-api }
+---
+# Turnstiles call http://<API VIP>/Ticket/Validate. externalTrafficPolicy: Local keeps the
+# turnstile's own address as the TCP peer: the API identifies devices by it (AccesosDispositivos.NroSerie).
+# With MetalLB in L2 mode the node that holds the VIP serves it with its local replica; if that
+# node or its replica fails, MetalLB moves the VIP to the other node within seconds.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: carnaval
+  annotations:
+    metallb.io/loadBalancerIPs: 192.168.40.110
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  # The idempotency cache (X-Request-Id retries) is per replica: keep a device on one replica.
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP: { timeoutSeconds: 600 }
+  selector: { app.kubernetes.io/name: carnaval-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+# In-cluster name for the dashboard (http://api.carnaval.svc).
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-internal
+  namespace: carnaval
+spec:
+  selector: { app.kubernetes.io/name: carnaval-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }

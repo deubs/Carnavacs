@@ -28,13 +28,28 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<LoginManager>();
 
-// Quentro boxes are called while a DB transaction is open and a turnstile is waiting
-// (device timeout is 3 s), so the call must give up quickly.
-var quentroTimeout = builder.Configuration.GetValue<double?>("QuentroApi:TimeoutSeconds") ?? 2;
-builder.Services.AddHttpClient<IQuentroApiClient, QuentroApiClient>(client =>
+var ticketSources = TicketSources.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(ticketSources);
+
+// Quentro boxes (2026 season) are only consulted when QuentroApi:Enabled is true. They are
+// called while a DB transaction is open and a turnstile is waiting (device timeout is 3 s),
+// so the call must give up quickly.
+if (ticketSources.QuentroEnabled)
 {
-    client.Timeout = TimeSpan.FromSeconds(quentroTimeout);
+    var quentroTimeout = builder.Configuration.GetValue<double?>("QuentroApi:TimeoutSeconds") ?? 2;
+    builder.Services.AddHttpClient<IQuentroApiClient, QuentroApiClient>(client =>
+    {
+        client.Timeout = TimeSpan.FromSeconds(quentroTimeout);
+    });
+}
+
+// Ticketek integration API: tickets are pulled in the background into TicketekTickets, so a
+// slow Ticketek never delays a turnstile.
+builder.Services.AddHttpClient<TicketekClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetValue<double?>("TicketApi:TimeoutSeconds") ?? 20);
 });
+builder.Services.AddSingleton<TicketekSyncState>();
 builder.Services.AddHttpClient(DashboardNotifier.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(2);
@@ -128,9 +143,14 @@ if (builder.Environment.IsDevelopment())
     });
 }
 
-builder.Services.AddHostedService<TicketekMiddleware>();
+builder.Services.AddHostedService<TicketekSyncService>();
 
 var app = builder.Build();
+
+if (!app.Configuration.GetValue<bool>("Persist"))
+    app.Logger.LogWarning("Persist is false: DRY RUN, tickets are validated but never burned or logged");
+app.Logger.LogInformation("Ticket sources: legacy tables, Ticketek {Ticketek}, Quentro {Quentro}",
+    ticketSources.TicketekEnabled ? "on" : "off", ticketSources.QuentroEnabled ? "on" : "off");
 
 app.UseSerilogRequestLogging();
 

@@ -356,7 +356,8 @@ def server_health_monitor():
 # Quentro Box Socket.IO Client
 # ============================================
 
-QUENTRO_BOX_URL = os.environ.get('QUENTRO_BOX_URL', 'http://192.168.40.102:8080')
+# 2026 season only. Empty (default since 2027, Ticketek season): no connection is attempted.
+QUENTRO_BOX_URL = os.environ.get('QUENTRO_BOX_URL', '').strip()
 
 quentro_stats = {}  # {issued, used, void, enabled, reissued, newcode, all, ...}
 
@@ -432,7 +433,8 @@ def quentro_connection():
 def start_background_tasks():
     """Started from __main__ only, so importing this module (tests, tooling) has no side effects."""
     threading.Thread(target=server_health_monitor, daemon=True, name="ServerHealth").start()
-    threading.Thread(target=quentro_connection, daemon=True, name="QuentroBox").start()
+    if QUENTRO_BOX_URL:
+        threading.Thread(target=quentro_connection, daemon=True, name="QuentroBox").start()
 
 # ============================================
 # Authentication
@@ -891,7 +893,12 @@ def dashboard_data():
             'totalTickets': stats.get('totalTickets', 0) if stats else 0,
             'usedTickets': stats.get('usedTickets', 0) if stats else 0,
             'remainingTickets': stats.get('remainingTickets', 0) if stats else 0,
-            'quentroUsed': stats.get('quentroUsed', 0) if stats else 0,
+            # Public sales read by code (Ticketek; Quentro in 2026). 'quentroUsed' kept for old pages.
+            'externalUsed': stats.get('externalUsed', 0) if stats else 0,
+            'quentroUsed': stats.get('externalUsed', 0) if stats else 0,
+            'ticketekSold': stats.get('ticketekSold', 0) if stats else 0,
+            'ticketekUsed': stats.get('ticketekUsed', 0) if stats else 0,
+            'ticketekRemaining': stats.get('ticketekRemaining', 0) if stats else 0,
             'collaboratorUsed': stats.get('collaboratorUsed', 0) if stats else 0,
             'collaboratorRemaining': stats.get('collaboratorRemaining', 0) if stats else 0,
         },

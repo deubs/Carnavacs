@@ -48,7 +48,7 @@ namespace Carnavacs.Api.Controllers
 
             // Without a request id there is nothing safe to deduplicate on.
             if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 64)
-                return await ValidateOnceAsync(code, clientIP);
+                return await ValidateOnceAsync(code, clientIP, null);
 
             // A device that did not get the answer (timeout, lost packet) retries with the same
             // request id. The retry must get the answer of the first attempt: the ticket was
@@ -59,7 +59,7 @@ namespace Carnavacs.Api.Controllers
             var pending = _cache.GetOrCreate(cacheKey, entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = IdempotencyWindow;
-                return ValidateOnceAsync(code, clientIP);
+                return ValidateOnceAsync(code, clientIP, requestId);
             })!;
 
             var response = await pending;
@@ -68,7 +68,7 @@ namespace Carnavacs.Api.Controllers
             return response;
         }
 
-        private async Task<ApiResponse<TicketValidationResult>> ValidateOnceAsync(string code, string? clientIP)
+        private async Task<ApiResponse<TicketValidationResult>> ValidateOnceAsync(string code, string? clientIP, string? requestId)
         {
             var apiResponse = new ApiResponse<TicketValidationResult> { Success = true };
 
@@ -77,15 +77,16 @@ namespace Carnavacs.Api.Controllers
 
             try
             {
-                // readOnly: false - this burns the ticket in Quentro API
-                var result = await _unitOfWork.Tickets.ValidateAsync(code, readOnly: false, deviceId: clientIP);
+                // Persist=false is a dry run: nothing is burned in any system.
+                var result = await _unitOfWork.Tickets.ValidateAsync(code, readOnly: !persist, deviceId: clientIP, requestId: requestId);
 
                 if (result.Persist && persist)
                 {
-                    if (result.IsQuentro)
+                    if (result.IsExternal)
                     {
-                        // Quentro ticket: already burned by API, just log the read with ticket type for sector stats
-                        await _unitOfWork.Tickets.LogQuentroAsync(code, clientIP, result.TicketStatus, result.TicketType);
+                        // Ticketek / Quentro: burned by ValidateAsync; log the read (by code, with
+                        // the sector for the stats) in the same transaction.
+                        await _unitOfWork.Tickets.LogExternalAsync(code, clientIP, result.TicketStatus, result.TicketType, requestId);
                     }
                     else
                     {
@@ -132,7 +133,7 @@ namespace Carnavacs.Api.Controllers
 
             try
             {
-                // readOnly: true - uses /check endpoint, doesn't burn the ticket
+                // Read-only in every system: nothing is burned or logged.
                 apiResponse.Result = await _unitOfWork.Tickets.ValidateAsync(code, readOnly: true, deviceId: getClientIP());
             }
             catch (Exception ex)

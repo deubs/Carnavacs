@@ -15,9 +15,9 @@
                 <span class="event-date" id="event-date"></span>
             </div>
             <div class="header-stats">
-                <div class="hstat"><span class="hstat-val" id="stat-issued">0</span><span class="hstat-lbl">Q.Issued</span></div>
-                <div class="hstat hstat-used"><span class="hstat-val" id="stat-q-used">0</span><span class="hstat-lbl">Q.Used</span></div>
-                <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-q-rem">0</span><span class="hstat-lbl">Q.Rem</span></div>
+                <div class="hstat"><span class="hstat-val" id="stat-issued">0</span><span class="hstat-lbl" id="lbl-issued">T.Sold</span></div>
+                <div class="hstat hstat-used"><span class="hstat-val" id="stat-q-used">0</span><span class="hstat-lbl" id="lbl-q-used">T.Used</span></div>
+                <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-q-rem">0</span><span class="hstat-lbl" id="lbl-q-rem">T.Rem</span></div>
                 <div class="hstat hstat-used"><span class="hstat-val" id="stat-c-used">0</span><span class="hstat-lbl">C.Used</span></div>
                 <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-c-rem">0</span><span class="hstat-lbl">C.Rem</span></div>
                 <div class="hstat hstat-pistol"><span class="hstat-val" id="stat-pistols">0</span><span class="hstat-lbl">Pistols</span></div>
@@ -219,10 +219,23 @@
 
         // Update summary statistics
         function updateStats(data) {
-            // Quentro stats: issued from Socket.IO, used from API, remaining = issued - used
-            var qIssued = data.quentro ? Number(data.quentro.issued) : 0;
-            var qUsed = data.stats.quentroUsed || 0;
-            var qRem = qIssued - qUsed;
+            // Public sales. Ticketek (default): sold/used/remaining from the API.
+            // Quentro (2026, only when the dashboard is connected to a box): issued from the box.
+            var useQuentro = !!(data.quentro && data.quentro.connected);
+            var qIssued, qUsed, qRem;
+            if (useQuentro) {
+                qIssued = Number(data.quentro.issued) || 0;
+                qUsed = Number(data.stats.externalUsed) || 0;
+                qRem = qIssued - qUsed;
+            } else {
+                qIssued = Number(data.stats.ticketekSold) || 0;
+                qUsed = Number(data.stats.ticketekUsed) || 0;
+                qRem = Number(data.stats.ticketekRemaining) || 0;
+            }
+            var prefix = useQuentro ? 'Q.' : 'T.';
+            document.getElementById('lbl-issued').textContent = prefix + (useQuentro ? 'Issued' : 'Sold');
+            document.getElementById('lbl-q-used').textContent = prefix + 'Used';
+            document.getElementById('lbl-q-rem').textContent = prefix + 'Rem';
             document.getElementById('stat-issued').textContent = qIssued.toLocaleString();
             document.getElementById('stat-q-used').textContent = qUsed.toLocaleString();
             document.getElementById('stat-q-rem').textContent = qRem.toLocaleString();

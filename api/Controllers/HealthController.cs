@@ -4,6 +4,7 @@ using Carnavacs.Api.Controllers.Helpers;
 using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure;
+using Carnavacs.Api.Infrastructure.Services;
 using Dapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -18,11 +19,40 @@ namespace Carnavacs.Api.Controllers
         private static readonly DateTime _startTime = DateTime.UtcNow;
         private readonly DapperContext _dbContext;
         private readonly ILogger<HealthController> _logger;
+        private readonly TicketekSyncState _ticketek;
+        private readonly IConfiguration _configuration;
 
-        public HealthController(DapperContext dbContext, ILogger<HealthController> logger)
+        public HealthController(DapperContext dbContext, ILogger<HealthController> logger,
+            TicketekSyncState ticketek, IConfiguration configuration)
         {
             _dbContext = dbContext;
             _logger = logger;
+            _ticketek = ticketek;
+            _configuration = configuration;
+        }
+
+        /// <summary>Liveness probe: the process answers. Never touches the database.</summary>
+        [HttpGet("live")]
+        [AllowAnonymous]
+        [EndpointName("HealthLive")]
+        public IActionResult Live() => Ok(new { status = "alive" });
+
+        /// <summary>
+        /// Readiness probe: 200 only when SQL Server answers, so a load balancer stops sending
+        /// turnstiles to a replica that cannot validate.
+        /// </summary>
+        [HttpGet("ready")]
+        [AllowAnonymous]
+        [EndpointName("HealthReady")]
+        public async Task<IActionResult> Ready()
+        {
+            var database = await CheckDatabaseAsync();
+            if (!database.Connected)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { status = "database unreachable" });
+            if (!database.SchemaReady)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { status = "database schema not migrated (scripts/Migrations)" });
+            return Ok(new { status = "ready" });
         }
 
         /// <summary>
@@ -48,6 +78,15 @@ namespace Carnavacs.Api.Controllers
                 report.UptimeSeconds = (long)(DateTime.UtcNow - _startTime).TotalSeconds;
                 report.System = await GetSystemInfoAsync();
                 report.Database = database;
+                report.Ticketek = new TicketekSyncInfo
+                {
+                    Enabled = _configuration.GetValue<bool>("TicketApi:Sync"),
+                    ShowName = _ticketek.ShowName,
+                    LastSuccessUtc = _ticketek.LastSuccessUtc,
+                    LastAttemptUtc = _ticketek.LastAttemptUtc,
+                    LastTicketCount = _ticketek.LastTicketCount,
+                    LastError = _ticketek.LastError,
+                };
             }
 
             return new ApiResponse<HealthReport>
@@ -102,14 +141,20 @@ namespace Carnavacs.Api.Controllers
             var sw = Stopwatch.StartNew();
             try
             {
-                using var conn = _dbContext.CreateConnection();
-                if (conn is DbConnection dbConn)
-                    await dbConn.OpenAsync();
-                else
-                    conn.Open();
-                await conn.QuerySingleAsync<int>("SELECT 1");
+                // Short connect timeout of its own: a probe must answer within the kubelet's timeout.
+                var cs = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_dbContext.ConnectionString) { ConnectTimeout = 3 };
+                await using var conn = new Microsoft.Data.SqlClient.SqlConnection(cs.ConnectionString);
+                await conn.OpenAsync();
+                // Columns added by scripts/Migrations/2027-01-ticketek-validation.sql. Without them
+                // every validation would fail: keep the replica out of the VIP and say why.
+                int schema = await conn.QuerySingleAsync<int>(new CommandDefinition(@"
+                    SELECT CASE WHEN COL_LENGTH('dbo.TicketekTickets', 'UsedRequestId') IS NULL
+                                  OR COL_LENGTH('dbo.QREntradasLecturas', 'RequestId') IS NULL
+                                THEN 0 ELSE 1 END", commandTimeout: 3));
                 sw.Stop();
-                return new DatabaseInfo { Connected = true, ResponseTimeMs = (int)sw.ElapsedMilliseconds };
+                if (schema == 0)
+                    _logger.LogError("Database schema is missing the 2027 migration (scripts/Migrations/2027-01-ticketek-validation.sql)");
+                return new DatabaseInfo { Connected = true, SchemaReady = schema == 1, ResponseTimeMs = (int)sw.ElapsedMilliseconds };
             }
             catch (Exception ex)
             {

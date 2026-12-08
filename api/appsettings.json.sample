@@ -1,5 +1,5 @@
 {
-  "Persist": false,
+  "Persist": true,
   "Logging": {
     "LogLevel": {
       "Default": "Information",
@@ -25,13 +25,16 @@
     "ValidationKey": "[hex validationKey of the legacy ASP.NET membership site]"
   },
   "QuentroApi": {
-    "Servers": [ "http://192.168.40.102:8080", "http://192.168.40.103:8080" ],
+    "Enabled": false,
+    "Servers": [],
     "TimeoutSeconds": 2
   },
   "TicketApi": {
-    "Sync": false,
+    "Enabled": true,
+    "Sync": true,
     "IntervalSeconds": 5,
-    "BaseUrl": "[ticketek api url]",
+    "TimeoutSeconds": 20,
+    "BaseUrl": "[ticketek integration api url, e.g. https://<host>/api/v1/tickets]",
     "ApiKey": "[ticketek api key]"
   },
   "Dashboard": {

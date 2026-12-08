@@ -24,5 +24,8 @@
         /// Ticket type/sector name (e.g., "Popular", "VIP", "Sillas 1A") from Quentro API
         /// </summary>
         public string? TicketType { get; set; }
+
+        /// <summary>X-Request-Id of the scan, to recognize its retries (any API replica).</summary>
+        public string? RequestId { get; set; }
     }
 }

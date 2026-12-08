@@ -23,19 +23,25 @@ namespace Carnavacs.Api.Domain.Entities
         public string? Gate { get; set; }
 
         /// <summary>
-        /// Indicates if this ticket comes from Quentro API (new system) vs local DB (old system)
+        /// Which system the ticket belongs to. Serialized as text for the dashboard; devices ignore it.
         /// </summary>
-        [JsonIgnore]
-        public bool IsQuentro { get; set; } = false;
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public TicketSource Source { get; set; } = TicketSource.Legacy;
 
         /// <summary>
-        /// The ticket code (for Quentro tickets that don't have a local TicketId)
+        /// The read is logged by code (QREntradasLecturas.QuentroCode), not by local ticket id.
+        /// </summary>
+        [JsonIgnore]
+        public bool IsExternal => Source != TicketSource.Legacy;
+
+        /// <summary>
+        /// The ticket code (for external tickets that have no local TicketId)
         /// </summary>
         [JsonIgnore]
         public string? Code { get; set; }
 
         /// <summary>
-        /// Ticket type/sector name from Quentro API (e.g., "Popular", "VIP", "Sillas 1A")
+        /// Ticket type/sector of an external ticket (Ticketek section, Quentro ticket type)
         /// </summary>
         [JsonIgnore]
         public string? TicketType { get; set; }
@@ -47,8 +53,21 @@ namespace Carnavacs.Api.Domain.Entities
         [JsonIgnore]
         public bool GrantedByStatus { get; set; } = false;
 
+        /// <summary>
+        /// This scan's X-Request-Id: stored with the burn so a retry is recognized by any replica.
+        /// </summary>
         [JsonIgnore]
-        public bool Persist => Exists && TicketStatus != TicketStatus.Voided && 
+        public string? RequestId { get; set; }
+
+        /// <summary>
+        /// A retry of a scan that was already granted (same X-Request-Id): answered as granted
+        /// again, nothing is burned or logged a second time.
+        /// </summary>
+        [JsonIgnore]
+        public bool IsReplay { get; set; }
+
+        [JsonIgnore]
+        public bool Persist => Exists && !IsReplay && TicketStatus != TicketStatus.Voided && 
                     TicketStatus != TicketStatus.VoidPending && 
                     TicketStatus != TicketStatus.Invalid;
     }

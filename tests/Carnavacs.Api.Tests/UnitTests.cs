@@ -41,7 +41,35 @@ public class UnitTests
         Assert.Contains("Jwt:Key", ex.Message);
         Assert.Contains("Jwt:Issuer", ex.Message);
         Assert.Contains("Membership:ValidationKey", ex.Message);
+        Assert.DoesNotContain("QuentroApi", ex.Message); // Quentro is off unless enabled
+    }
+
+    [Fact]
+    public void Connection_string_gets_turnstile_friendly_defaults_unless_set()
+    {
+        var tuned = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(DapperContext.Tune("Server=db;Database=Carnaval"));
+        Assert.Equal(5, tuned.ConnectTimeout);
+        Assert.Equal(Microsoft.Data.SqlClient.PoolBlockingPeriod.NeverBlock, tuned.PoolBlockingPeriod);
+
+        var kept = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(
+            DapperContext.Tune("Server=db;Connect Timeout=9;Pool Blocking Period=AlwaysBlock"));
+        Assert.Equal(9, kept.ConnectTimeout);
+        Assert.Equal(Microsoft.Data.SqlClient.PoolBlockingPeriod.AlwaysBlock, kept.PoolBlockingPeriod);
+    }
+
+    [Fact]
+    public void StartupConfig_checks_optional_integrations_only_when_enabled()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => StartupConfig.Validate(Config(new()
+        {
+            ["QuentroApi:Enabled"] = "true",
+            ["TicketApi:Sync"] = "true",
+            ["TicketApi:BaseUrl"] = "file:///etc/passwd",
+        })));
+
         Assert.Contains("QuentroApi:Servers", ex.Message);
+        Assert.Contains("TicketApi:BaseUrl", ex.Message);
+        Assert.Contains("TicketApi:ApiKey", ex.Message);
     }
 
     [Theory]

@@ -11,6 +11,9 @@
 
         public int VentaFK { get; set; }
 
+        /// <summary>True when the row is in AccesosUbicacionesQR, false for AccesosEntradasQR.</summary>
+        public bool InUbicaciones { get; set; }
+
         public bool Enabled => StatusId == TicketStatus.OK.Id || this.StatusId == TicketStatus.Emmited.Id;
 
         public bool Void => StatusId == TicketStatus.VoidPending.Id || StatusId == TicketStatus.Voided.Id;

@@ -17,13 +17,15 @@ namespace Carnavacs.Api.Infrastructure
         private IDbTransaction? _transaction;
         private bool _disposed;
         private readonly IQuentroApiClient? _quentroApiClient;
+        private readonly TicketSources _sources;
 
         // The connection and transaction are opened on first repository use, not when the
         // unit of work is created: requests that never touch the database (cached ticket
         // answers, rejected calls) no longer hold a pooled connection and an open transaction.
-        public UnitOfWork(DapperContext context, IQuentroApiClient? quentroApiClient = null)
+        public UnitOfWork(DapperContext context, TicketSources? sources = null, IQuentroApiClient? quentroApiClient = null)
         {
             _context = context;
+            _sources = sources ?? TicketSources.Default;
             _quentroApiClient = quentroApiClient;
         }
 
@@ -45,7 +47,7 @@ namespace Carnavacs.Api.Infrastructure
 
         public IGateRepository Gates => _gateRepository ??= new GateRepository(Transaction);
 
-        public ITicketRepository Tickets => _ticketRepository ??= new TicketRepository(Transaction, _quentroApiClient);
+        public ITicketRepository Tickets => _ticketRepository ??= new TicketRepository(Transaction, _sources, _quentroApiClient);
 
         public IUserRepository Users => _userRepository ??= new UserRepository(Transaction);
 
