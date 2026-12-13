@@ -66,7 +66,7 @@ On **linjack** (control plane). Traefik and the built-in ServiceLB are disabled:
 
 ```bash
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - server \
-  --node-ip 192.168.40.244 --disable traefik --disable servicelb \
+  --node-ip 192.168.40.244 --flannel-iface br0 --disable traefik --disable servicelb \
   --write-kubeconfig-mode 0600 --secrets-encryption
 sudo cat /var/lib/rancher/k3s/server/node-token     # needed for the agent
 ```
@@ -74,11 +74,13 @@ sudo cat /var/lib/rancher/k3s/server/node-token     # needed for the agent
 If linjack still runs the old systemd dashboard and nginx, stop them **after** the cluster is serving
 (`sudo systemctl disable --now dashboard nginx`), so ports and devices are not split between two dashboards.
 
-On **pc101** (agent):
+`--flannel-iface` pins pod traffic to the LAN: both nodes also have Docker bridges and Tailscale.
+
+On **pc101** (agent; its hostname and ssh name are now `negro`, LAN address on `eno2`, DHCP with a static lease):
 
 ```bash
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable \
-  K3S_URL=https://192.168.40.244:6443 K3S_TOKEN=<node-token> sh -s - agent --node-ip 192.168.40.101
+  K3S_URL=https://192.168.40.244:6443 K3S_TOKEN=<node-token> sh -s - agent --node-ip 192.168.40.101 --flannel-iface eno2
 ```
 
 Check: `sudo k3s kubectl get nodes -o wide` shows both `Ready`.
@@ -119,7 +121,7 @@ belong to another cluster), with the server address changed from 127.0.0.1 to li
 ```bash
 ssh root@linjack cat /etc/rancher/k3s/k3s.yaml | sed 's#https://127.0.0.1:6443#https://192.168.40.244:6443#' > ~/.kube/carnaval.yaml
 chmod 600 ~/.kube/carnaval.yaml
-KUBECONFIG=~/.kube/carnaval.yaml NODES="linjack pc101" deploy/k8s/deploy.sh
+KUBECONFIG=~/.kube/carnaval.yaml NODES="linjack negro" deploy/k8s/deploy.sh
 ```
 
 `deploy.sh` refuses to run unless kubectl points at `https://192.168.40.244:6443` (`API_SERVER` to change it).
