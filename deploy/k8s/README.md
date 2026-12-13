@@ -53,6 +53,12 @@ Load is small (20 turnstiles); the second node is there for failover, not throug
 2. `timedatectl set-timezone America/Argentina/Buenos_Aires` and enable NTP (`systemd-timesyncd`). Same on linjack.
    The API compares event times with local time; node clocks must agree.
 3. Disable swap (`swapoff -a`, remove it from `/etc/fstab`).
+4. Firewall between the nodes (both directions unless noted): 6443/tcp to linjack (Kubernetes API),
+   10250/tcp (kubelet), 8472/udp (flannel VXLAN), 7946/tcp+udp (MetalLB memberlist). From the
+   turnstiles and operators: the VIPs `.110:80` and `.111:80`. From the nodes: pc100 `1433/tcp` (Windows
+   firewall on pc100 must allow both node IPs) and HTTPS to the internet (Ticketek; get.k3s.io and GitHub at install).
+5. SSH from the deploy workstation to both nodes as root or a user with passwordless sudo
+   (`deploy.sh` streams the images with `ssh <node> sudo k3s ctr images import -`).
 
 ## 2. k3s
 
