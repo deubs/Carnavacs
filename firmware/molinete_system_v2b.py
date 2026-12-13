@@ -351,7 +351,7 @@ class AccessSystem(baseAccessSystem):
             else:
                 code = None
                 request_id = None
-                self.lcd.lcd_string("CARNAVAL 2015", l1)
+                self.lcd.lcd_string(cfg.idle_text(), l1)
                 self.lcd.lcd_string("NUEVO INGRESO", l2)
 
 def getInputDevices():

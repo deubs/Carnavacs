@@ -1037,7 +1037,7 @@ def main():
         else:
             # Idle state - show status
             if scanner_manager.connected:
-                lcd.lcd_string("CARNAVAL 2026", l1)
+                lcd.lcd_string(cfg.idle_text(), l1)
                 lcd.lcd_string("NUEVO INGRESO", l2)
             # Watchdog thread handles "DESCONECTADA" display
             

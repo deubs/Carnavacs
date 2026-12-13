@@ -497,7 +497,7 @@ class AccessSystem(baseAccessSystem):
             else:
                 # Idle state - show status based on scanner connection
                 if self.scanner_manager.connected:
-                    self.lcd.lcd_string("CARNAVAL 2026", l1, self.display_address)
+                    self.lcd.lcd_string(cfg.idle_text(), l1, self.display_address)
                     self.lcd.lcd_string("NUEVO INGRESO", l2, self.display_address)
                 # Watchdog handles "DESCONECTADA" display
 

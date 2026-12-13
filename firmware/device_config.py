@@ -66,6 +66,18 @@ def _lan_check_port(url):
 LAN_CHECK_PORT = int(os.environ.get('LAN_CHECK_PORT', _lan_check_port(API_URL)))
 
 
+
+def idle_text(today=None):
+    """First LCD line while idle: IDLE_TEXT, or "CARNAVAL <season year>". The carnival runs
+    January to March, so from June on the next year is shown (December tests say 2027)."""
+    custom = os.environ.get('IDLE_TEXT', '').strip()
+    if custom:
+        return custom
+    import datetime
+    today = today or datetime.date.today()
+    return f"CARNAVAL {today.year + (1 if today.month >= 6 else 0)}"
+
+
 def api_headers():
     return {'X-API-Key': API_KEY, 'Content-Type': 'application/json'}
 
