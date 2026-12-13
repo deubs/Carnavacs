@@ -76,11 +76,11 @@ If linjack still runs the old systemd dashboard and nginx, stop them **after** t
 
 `--flannel-iface` pins pod traffic to the LAN: both nodes also have Docker bridges and Tailscale.
 
-On **pc101** (agent; its hostname and ssh name are now `negro`, LAN address on `eno2`, DHCP with a static lease):
+On **pc101** (agent; its hostname and ssh name are now `negro`; LAN address on bridge `br0` over `eno2`, static, because negro also hosts a KVM VM and the SQL standby). Install it after the RAM upgrade and the bridge:
 
 ```bash
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable \
-  K3S_URL=https://192.168.40.244:6443 K3S_TOKEN=<node-token> sh -s - agent --node-ip 192.168.40.101 --flannel-iface eno2
+  K3S_URL=https://192.168.40.244:6443 K3S_TOKEN=<node-token> sh -s - agent --node-ip 192.168.40.101 --flannel-iface br0
 ```
 
 Check: `sudo k3s kubectl get nodes -o wide` shows both `Ready`.
