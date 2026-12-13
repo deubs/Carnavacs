@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build the two images, load them into every k3s node, refresh the secrets and roll out.
 #
-#   NODES="linjack pc101" deploy/k8s/deploy.sh
+#   KUBECONFIG=~/.kube/carnaval.yaml NODES="linjack negro" deploy/k8s/deploy.sh
 #
 # Images are never pushed to a registry (they would be public like the repository): they are
-# streamed over ssh into each node's containerd. Needs: docker (or podman) here, ssh + sudo on
+# streamed over ssh into each node's containerd. Needs: docker (or podman) here, ssh as root (or with sudo) on
 # the nodes, kubectl pointing at the cluster.
 #
 # Secrets come from files outside the repository (same files the systemd install uses):
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-NODES=${NODES:?set NODES to the ssh names of the k3s nodes, e.g. NODES="linjack pc101"}
+NODES=${NODES:?set NODES to the ssh names of the k3s nodes, e.g. NODES="linjack negro"}
 API_CONFIG=${API_CONFIG:-/etc/carnaval/api.appsettings.json}
 DASHBOARD_ENV=${DASHBOARD_ENV:-/etc/carnaval/dashboard.env}
 NS=carnaval
@@ -26,13 +26,18 @@ fi
 TAG=$(git rev-parse --short=12 HEAD)
 
 # kubectl must point at the venue cluster: a default ~/.kube/config may belong to another cluster.
+# API_SERVER lists the accepted addresses (space-separated), e.g. the LAN one and linjack's tailnet
+# one when deploying from outside the venue (the k3s server needs --tls-san for the latter).
 API_SERVER=${API_SERVER:-https://192.168.40.244:6443}
 current=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)
-if [ "$current" != "$API_SERVER" ]; then
-    echo "kubectl points at '${current:-nothing}', not $API_SERVER." >&2
+case " $API_SERVER " in
+    *" $current "*) [ -n "$current" ] ;;
+    *) false ;;
+esac || {
+    echo "kubectl points at '${current:-nothing}', not one of: $API_SERVER." >&2
     echo "Use the venue kubeconfig: KUBECONFIG=~/.kube/carnaval.yaml $0 (or set API_SERVER)." >&2
     exit 1
-fi
+}
 
 for f in "$API_CONFIG" "$DASHBOARD_ENV"; do
     [ -r "$f" ] || { echo "Missing $f (see api/appsettings.json.sample, python_dashboard/.env.example)" >&2; exit 1; }
@@ -45,7 +50,9 @@ $ENGINE build -t "carnaval-dashboard:$TAG" python_dashboard
 echo "== load images into nodes"
 for node in $NODES; do
     echo "-- $node"
-    $ENGINE save "carnaval-api:$TAG" "carnaval-dashboard:$TAG" | ssh "$node" sudo k3s ctr images import -
+    # As root (the venue nodes) without sudo, which may not be installed; otherwise through sudo.
+    $ENGINE save "carnaval-api:$TAG" "carnaval-dashboard:$TAG" \
+        | ssh "$node" 'if [ "$(id -u)" = 0 ]; then k3s ctr images import -; else sudo k3s ctr images import -; fi'
 done
 
 echo "== namespace and secrets"

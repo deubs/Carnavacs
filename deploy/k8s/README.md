@@ -110,6 +110,9 @@ On the machine you deploy from:
 - `/etc/carnaval/dashboard.env` from `python_dashboard/.env.example` (the pod overrides `CARNAVAL_API_URL`,
   bind address, data dir and site file). Device and server list: `deploy/k8s/site.json`.
 
+SQL logins: the API's login needs only `db_datareader` + `db_datawriter` on Carnaval (`sp_getapplock` is
+public). Run the migration with an admin login.
+
 Database, once per season (idempotent): `scripts/Migrations/2027-01-ticketek-validation.sql` on pc100, then make sure
 every night in `Eventos` has `ShowName` equal to Ticketek's show name.
 
@@ -124,7 +127,10 @@ chmod 600 ~/.kube/carnaval.yaml
 KUBECONFIG=~/.kube/carnaval.yaml NODES="linjack negro" deploy/k8s/deploy.sh
 ```
 
-`deploy.sh` refuses to run unless kubectl points at `https://192.168.40.244:6443` (`API_SERVER` to change it).
+`deploy.sh` refuses to run unless kubectl points at `https://192.168.40.244:6443`. From outside the venue
+(over the tailnet) install the server with `--tls-san <linjack's tailnet address>`, put that address in the
+kubeconfig and run with `API_SERVER="https://192.168.40.244:6443 https://<tailnet address>:6443"`. Nodes are
+reached as root without sudo (or through sudo for another user).
 Until pc101 joins, use `NODES=linjack`: both API replicas run on linjack (no node failover yet); when the agent
 joins, `kubectl -n carnaval rollout restart deployment/api` spreads them. The API pods stay not-ready
 (503) until SQL Server accepts the login (question 5) and the 2027 migration is applied.
