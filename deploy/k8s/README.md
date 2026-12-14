@@ -156,6 +156,10 @@ then `sudo systemctl restart molinete`. The LAN check follows `API_URL`.
 
 ## 7. Before each night
 
+The nodes also run other homelab services. On event nights stop the heavy ones on both nodes (game
+servers, photo indexing/ML, any CPU-bound batch job): idle-priority CPU still competes for memory,
+memory bandwidth and caches, and `kubectl top nodes` is meaningless while they run (use `kubectl top pods`).
+
 ```bash
 kubectl -n carnaval get pods -o wide                 # 2 api (one per node) + 1 dashboard, all Ready
 curl -s http://192.168.40.110/api/Health/ready       # {"status":"ready"}
