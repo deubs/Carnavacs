@@ -57,6 +57,11 @@ Load is small (20 turnstiles); the second node is there for failover, not throug
    10250/tcp (kubelet), 8472/udp (flannel VXLAN), 7946/tcp+udp (MetalLB memberlist). From the
    turnstiles and operators: the VIPs `.110:80` and `.111:80`. From the nodes: pc100 `1433/tcp` (Windows
    firewall on pc100 must allow both node IPs) and HTTPS to the internet (Ticketek; get.k3s.io and GitHub at install).
+   A host firewall with a drop policy (linjack has nftables) also needs: **input** from the pod network
+   `10.42.0.0/16` (pods reach the API server through `10.43.0.1` → `:6443`; without it MetalLB, CoreDNS and
+   metrics-server crash-loop) and, if there is a **forward** chain with drop policy, accept
+   `ct state established,related`, `ip saddr 10.42.0.0/16` and `ip daddr 10.42.0.0/16` (VIP traffic is DNATed
+   to local pods; pods reach SQL and Ticketek; pod-to-pod across nodes). Each nftables table decides on its own.
 5. SSH from the deploy workstation to both nodes as root or a user with passwordless sudo
    (`deploy.sh` streams the images with `ssh <node> sudo k3s ctr images import -`).
 
