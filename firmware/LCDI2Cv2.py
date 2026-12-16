@@ -96,7 +96,6 @@ class LCD(object):
             self.lcd_toggle_enable(bits_low, addr)
         except Exception as e:
             print(e)
-            self.initDisplay(addr)
 
 
     def lcd_toggle_enable(self, bits, addr):

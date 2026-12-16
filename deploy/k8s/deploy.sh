@@ -19,8 +19,8 @@ DASHBOARD_ENV=${DASHBOARD_ENV:-/etc/carnaval/dashboard.env}
 NS=carnaval
 ENGINE=${ENGINE:-docker}
 
-if ! git diff --quiet HEAD -- api python_dashboard; then
-    echo "Uncommitted changes in api/ or python_dashboard/: commit first, the image tag is the commit." >&2
+if [ -n "$(git status --porcelain -- api python_dashboard deploy/k8s)" ]; then
+    echo "Uncommitted or untracked changes in api/, python_dashboard/, or deploy/k8s/: commit first, the image tag is the commit." >&2
     exit 1
 fi
 TAG=$(git rev-parse --short=12 HEAD)
@@ -43,16 +43,38 @@ for f in "$API_CONFIG" "$DASHBOARD_ENV"; do
     [ -r "$f" ] || { echo "Missing $f (see api/appsettings.json.sample, python_dashboard/.env.example)" >&2; exit 1; }
 done
 
-echo "== build $TAG"
-$ENGINE build -t "carnaval-api:$TAG" api
-$ENGINE build -t "carnaval-dashboard:$TAG" python_dashboard
+# Pre-flight: validate JSON syntax of API config and verify cluster reachability + node list.
+python3 -m json.tool "$API_CONFIG" >/dev/null || { echo "Invalid JSON in $API_CONFIG" >&2; exit 1; }
+cluster_nodes=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+for cn in $cluster_nodes; do
+    case " $NODES " in
+        *" $cn "*) ;;
+        *)
+            echo "Cluster node '$cn' is not in NODES='$NODES'. Include every node or pods will hit ImagePullBackOff." >&2
+            exit 1
+            ;;
+    esac
+done
 
-echo "== load images into nodes"
+echo "== build $TAG"
+$ENGINE build --platform linux/amd64 -t "carnaval-api:$TAG" api
+$ENGINE build --platform linux/amd64 -t "carnaval-dashboard:$TAG" python_dashboard
+
+echo "== load images into nodes (and prune old carnaval-* tags)"
+tmp_tar=$(mktemp)
+trap 'rm -f "$tmp_tar"' EXIT
+$ENGINE save "carnaval-api:$TAG" "carnaval-dashboard:$TAG" | gzip -1 > "$tmp_tar"
 for node in $NODES; do
     echo "-- $node"
     # As root (the venue nodes) without sudo, which may not be installed; otherwise through sudo.
-    $ENGINE save "carnaval-api:$TAG" "carnaval-dashboard:$TAG" \
-        | ssh "$node" 'if [ "$(id -u)" = 0 ]; then k3s ctr images import -; else sudo k3s ctr images import -; fi'
+    gzip -dc "$tmp_tar" | ssh "$node" '
+        CTR="k3s ctr"
+        [ "$(id -u)" = 0 ] || CTR="sudo k3s ctr"
+        $CTR images import -
+        for img in $($CTR images ls -q | grep -E "^docker\.io/library/carnaval-(api|dashboard):" | grep -v ":'"$TAG"'$" || true); do
+            $CTR images rm "$img" >/dev/null 2>&1 || true
+        done
+    '
 done
 
 echo "== namespace and secrets"
@@ -66,12 +88,16 @@ dash_hash=$(sha256sum "$DASHBOARD_ENV" | cut -c1-16)
 
 echo "== apply"
 # One apply with the final image tags and config hashes (a changed secret restarts its pods).
-kubectl kustomize deploy/k8s \
+rendered=$(kubectl kustomize deploy/k8s \
     | sed -e "s#image: carnaval-api:local#image: carnaval-api:$TAG#" \
           -e "s#image: carnaval-dashboard:local#image: carnaval-dashboard:$TAG#" \
           -e "s#API_CONFIG_HASH#$api_hash#" \
-          -e "s#DASHBOARD_CONFIG_HASH#$dash_hash#" \
-    | kubectl apply -f -
+          -e "s#DASHBOARD_CONFIG_HASH#$dash_hash#")
+if printf '%s\n' "$rendered" | grep -qE 'carnaval-(api|dashboard):local|API_CONFIG_HASH|DASHBOARD_CONFIG_HASH'; then
+    echo "Manifest substitution failed: placeholder remained in rendered YAML." >&2
+    exit 1
+fi
+printf '%s\n' "$rendered" | kubectl apply -f -
 
 echo "== wait"
 kubectl -n "$NS" rollout status deployment/api --timeout=180s

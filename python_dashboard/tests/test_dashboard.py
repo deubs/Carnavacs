@@ -446,3 +446,167 @@ def test_quentro_box_is_not_contacted_by_default(monkeypatch):
     srv.start_background_tasks()
     assert 'QuentroBox' not in started
     assert 'ServerHealth' in started
+
+
+def test_health_live_never_calls_api(monkeypatch, client):
+    called = []
+    monkeypatch.setattr(srv, 'api_get', lambda *a, **kw: called.append(a))
+    r = client.get('/health/live')
+    assert r.status_code == 200
+    assert r.get_json() == {'status': 'alive'}
+    assert called == []
+
+
+def test_check_server_health_marks_503_and_degraded_offline_and_extracts_ticketek(monkeypatch):
+    class FakeResp:
+        def __init__(self, code, body):
+            self.status_code = code
+            self._body = body
+        def json(self):
+            return self._body
+
+    server = {'name': 'API', 'ip': '192.168.40.110', 'url': 'http://api/api/health', 'api_key': True}
+
+    monkeypatch.setattr(srv.requests, 'get', lambda *a, **kw: FakeResp(503, {'status': 'database unreachable'}))
+    assert srv.check_server_health(server)['online'] is False
+
+    monkeypatch.setattr(srv.requests, 'get', lambda *a, **kw: FakeResp(200, {
+        'result': {'status': 'degraded', 'database': {'connected': False}}
+    }))
+    assert srv.check_server_health(server)['online'] is False
+
+    monkeypatch.setattr(srv.requests, 'get', lambda *a, **kw: FakeResp(200, {
+        'result': {
+            'status': 'healthy',
+            'database': {'connected': True},
+            'ticketek': {'enabled': True, 'showName': 'NOCHE 1', 'lastError': 'TimeoutException'},
+        }
+    }))
+    res = srv.check_server_health(server)
+    assert res['online'] is True
+    assert res['ticketek']['lastError'] == 'TimeoutException'
+
+
+def test_socketio_health_event_bound_to_registered_device():
+    dev = srv.socketio.test_client(srv.app, namespace='/devices', auth={'key': srv.DEVICE_API_KEY})
+    assert dev.is_connected('/devices')
+    dev.emit('register', {'device': 'tango05', 'ip': '192.168.40.205'}, namespace='/devices')
+    # Spoofing another device name in the payload must write to tango05, not tango06.
+    srv.device_health.pop('tango05', None)
+    srv.device_health.pop('tango06', None)
+    dev.emit('health', {'device': 'tango06', 'scanner': {'connected': True}}, namespace='/devices')
+    assert 'tango05' in srv.device_health
+    assert 'tango06' not in srv.device_health
+    dev.disconnect('/devices')
+
+
+def test_api_ticket_maps_used_and_handles_null_gate(monkeypatch, operator):
+    monkeypatch.setattr(srv, 'fetch_ticket', lambda code: {
+        'isValid': False,
+        'ticketStatus': {'name': 'Used'},
+        'm1': 'INVALIDA',
+        'm2': 'USADA-21:47',
+        'gate': None,
+        'usedDate': '21:47',
+        'source': 'Ticketek',
+    })
+    r = operator.post('/api/ticket', json={'ticket': '123456789012'})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body['status'] == 'already_used'
+    assert body['deviceName'] == 'Ticketek'
+    assert body['source'] == 'Ticketek'
+
+
+def test_push_subscribe_rejects_private_ssrf_and_missing_keys(monkeypatch, operator):
+    class FakeWebPush:
+        def __init__(self):
+            self.added = []
+        def add_subscription(self, sub):
+            self.added.append(sub)
+
+    fake = FakeWebPush()
+    monkeypatch.setattr(srv, 'webpush_channel', fake)
+
+    for bad_endpoint in ('https://127.0.0.1/push', 'https://192.168.40.100/push', 'https://localhost/push', 'http://fcm.googleapis.com/p'):
+        r = operator.post('/api/push/subscribe', json={
+            'endpoint': bad_endpoint,
+            'keys': {'p256dh': 'abc', 'auth': 'def'},
+        })
+        assert r.status_code == 400
+
+    r = operator.post('/api/push/subscribe', json={'endpoint': 'https://fcm.googleapis.com/fcm/send/123'})
+    assert r.status_code == 400
+
+    r = operator.post('/api/push/subscribe', json={
+        'endpoint': 'https://fcm.googleapis.com/fcm/send/123',
+        'keys': {'p256dh': 'abc', 'auth': 'def'},
+    })
+    assert r.status_code == 200
+    assert len(fake.added) == 1
+
+
+def test_notification_dispatcher_deduplicates_targets_within_batch():
+    from datetime import datetime, timedelta
+    from notifications.dispatcher import NotificationDispatcher
+
+    sent = []
+
+    class FakeChannel:
+        def send(self, title, body, level):
+            sent.append((title, body, level))
+
+    # Avoid spawning the background thread during unit test
+    disp = NotificationDispatcher([])
+    disp.channels = [FakeChannel()]
+    disp._started_at = datetime.now() - timedelta(seconds=120)
+
+    disp.queue_event('device_offline', 'tango01')
+    disp.queue_event('device_offline', 'tango01')
+    disp.queue_event('device_offline', 'tango02')
+    disp._flush()
+
+    assert len(sent) == 1
+    title, body, level = sent[0]
+    assert '2 Device Offline' in title
+    assert body == 'tango01, tango02'
+    assert level == 'critical'
+
+
+def test_telegram_escapes_markdown_in_names(monkeypatch):
+    from notifications.channels import telegram as tg
+
+    captured = {}
+
+    class FakeResp:
+        ok = True
+        status_code = 200
+        text = ''
+
+    def fake_post(url, json=None, timeout=None):
+        captured['json'] = json
+        return FakeResp()
+
+    monkeypatch.setattr(tg.requests, 'post', fake_post)
+    ch = tg.TelegramChannel('token', 'chat')
+    ch.send('Device_Offline', 'baliza_disca *test*', 'critical')
+    assert r'Device\_Offline' in captured['json']['text']
+    assert r'baliza\_disca \*test\*' in captured['json']['text']
+
+
+def test_webpush_channel_persists_subscriptions_in_sqlite(tmp_path):
+    from notifications.channels.webpush import WebPushChannel
+
+    db = str(tmp_path / 'webpush.sqlite3')
+    ch1 = WebPushChannel('fake-key', {'sub': 'mailto:a@b.com'}, db_path=db)
+    sub = {'endpoint': 'https://fcm.googleapis.com/fcm/send/xyz', 'keys': {'p256dh': 'p', 'auth': 'a'}}
+    ch1.add_subscription(sub)
+
+    # New instance simulating a pod restart reloads the subscription from SQLite.
+    ch2 = WebPushChannel('fake-key', {'sub': 'mailto:a@b.com'}, db_path=db)
+    assert len(ch2.subscriptions) == 1
+    assert ch2.subscriptions[0]['endpoint'] == sub['endpoint']
+
+    ch2.remove_subscription(sub['endpoint'])
+    ch3 = WebPushChannel('fake-key', {'sub': 'mailto:a@b.com'}, db_path=db)
+    assert ch3.subscriptions == []

@@ -64,13 +64,15 @@ namespace Carnavacs.Api.Infrastructure
                                   FROM QREntradasLecturas l
                                   WHERE l.QuentroCode IS NOT NULL
                                     AND l.EstadoQrFk = 5
-                                    AND CAST(l.Fecha AS DATE) = CAST(@eventDate AS DATE)
+                                    AND l.Fecha >= @fechaInicio
+                                    AND l.Fecha <= @fechaFin
                                     AND NOT EXISTS (SELECT 1 FROM TicketekTickets t
                                                     WHERE CONVERT(varchar(20), t.Barcode) = l.QuentroCode)
                                   GROUP BY l.TicketType";
 
             var legacyResult = await Connection.QueryAsync<Sector>(ticketekSectorStat, new { show = ev.ShowName ?? "" }, Transaction);
-            var quentroResult = await Connection.QueryAsync<Sector>(quentroSectorStat, new { eventDate = ev.Fecha }, Transaction);
+            var quentroResult = await Connection.QueryAsync<Sector>(quentroSectorStat,
+                new { fechaInicio = ev.Fecha.Subtract(TimeSpan.FromMinutes(600)), fechaFin = ev.FechaFin }, Transaction);
 
             // Combine both results
             var combinedResult = legacyResult.ToList();

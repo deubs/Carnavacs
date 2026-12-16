@@ -9,7 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin dashboard
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 dashboard \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin dashboard
 
 WORKDIR /app
 COPY requirements.txt ./
@@ -28,8 +31,8 @@ USER dashboard
 VOLUME ["/data"]
 EXPOSE 5000
 
-# /health always answers 200 when the process serves requests (it reports "degraded" when the API is down).
+# /health/live checks the Flask process only (never calls the C# API or SQL Server).
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=8)"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health/live', timeout=5)"]
 
 CMD ["python", "api_server.py"]

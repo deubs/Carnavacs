@@ -9,13 +9,14 @@ if ASYNC_MODE == 'eventlet':
     eventlet.monkey_patch()
 
 from flask import Flask, jsonify, request, render_template, session, redirect, url_for
-from flask_socketio import SocketIO, emit, join_room
+from flask_socketio import SocketIO, emit, join_room, leave_room
 from werkzeug.middleware.proxy_fix import ProxyFix
 from functools import wraps
 from dotenv import load_dotenv
 from urllib.parse import urlparse
 import requests
 import hmac
+import ipaddress
 import json
 import logging
 import sys
@@ -44,9 +45,9 @@ from webauthn.helpers.structs import (
     ResidentKeyRequirement,
     UserVerificationRequirement,
 )
-import webauthn_store
-
 load_dotenv()
+
+import webauthn_store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s %(message)s')
 log = logging.getLogger('dashboard')
@@ -101,7 +102,11 @@ _vapid_public = os.environ.get('VAPID_PUBLIC_KEY', '')
 _vapid_mailto = os.environ.get('VAPID_MAILTO', 'mailto:admin@example.com')
 webpush_channel = None
 if _vapid_private:
-    webpush_channel = WebPushChannel(_vapid_private, {'sub': _vapid_mailto})
+    webpush_channel = WebPushChannel(
+        _vapid_private,
+        {'sub': _vapid_mailto},
+        db_path=os.path.join(webauthn_store.DATA_DIR, 'webpush.sqlite3'),
+    )
     _channels.append(webpush_channel)
 
 notify_dispatcher = NotificationDispatcher(_channels)
@@ -141,18 +146,21 @@ if _proxies > 0:
 socketio = SocketIO(app, async_mode=ASYNC_MODE)
 
 
+_api_session = requests.Session()
+
+
 def api_headers():
     return {'X-API-Key': CARNAVAL_API_KEY, 'Content-Type': 'application/json'}
 
 
 def api_get(path, **kwargs):
-    return requests.get(f"{CARNAVAL_API_URL}{path}", headers=api_headers(),
-                        timeout=kwargs.pop('timeout', API_TIMEOUT), **kwargs)
+    return _api_session.get(f"{CARNAVAL_API_URL}{path}", headers=api_headers(),
+                            timeout=kwargs.pop('timeout', API_TIMEOUT), **kwargs)
 
 
 def api_post(path, **kwargs):
-    return requests.post(f"{CARNAVAL_API_URL}{path}", headers=api_headers(),
-                         timeout=kwargs.pop('timeout', API_TIMEOUT), **kwargs)
+    return _api_session.post(f"{CARNAVAL_API_URL}{path}", headers=api_headers(),
+                             timeout=kwargs.pop('timeout', API_TIMEOUT), **kwargs)
 
 
 # ============================================
@@ -296,21 +304,38 @@ def is_device_online(device_name):
 
 # INFRASTRUCTURE_SERVERS comes from the site layout above.
 server_health = {}
+ticketek_sync = {}
 SERVER_CHECK_INTERVAL = 20
 SERVER_CHECK_TIMEOUT = 4
 
 def check_server_health(server):
     try:
         start = time.time()
-        # Only the C# API servers get the API key: it unlocks their system metrics.
+        # Only the C# API servers get the API key: it unlocks their system metrics and Ticketek sync state.
         headers = api_headers() if server.get('api_key') else {}
         r = requests.get(server['url'], headers=headers, timeout=SERVER_CHECK_TIMEOUT)
         elapsed = int((time.time() - start) * 1000)
+        http_ok = 200 <= r.status_code < 400
+        online = http_ok
         metrics = {}
+        tk_info = None
         try:
             data = r.json()
-            sys_info = data.get('system') or data.get('result', {}).get('system')
-            if sys_info:
+            result_obj = data.get('result') if isinstance(data, dict) else None
+            if isinstance(result_obj, dict):
+                if result_obj.get('status') == 'degraded':
+                    online = False
+                db_info = result_obj.get('database')
+                if isinstance(db_info, dict) and db_info.get('connected') is False:
+                    online = False
+                if isinstance(result_obj.get('ticketek'), dict):
+                    tk_info = result_obj['ticketek']
+            elif isinstance(data, dict) and data.get('status') == 'degraded':
+                online = False
+            sys_info = (data.get('system') if isinstance(data, dict) else None) or (
+                result_obj.get('system') if isinstance(result_obj, dict) else None
+            )
+            if isinstance(sys_info, dict):
                 metrics = {
                     'cpuPercent': sys_info.get('cpuPercent', 0),
                     'memoryPercent': sys_info.get('memoryPercent', 0),
@@ -318,15 +343,18 @@ def check_server_health(server):
                 }
         except Exception:
             pass
-        return {
+        entry = {
             'name': server['name'],
             'ip': server['ip'],
-            'online': True,
+            'online': online,
             'status_code': r.status_code,
             'response_time_ms': elapsed,
             'last_checked': datetime.now().isoformat(),
             'metrics': metrics,
         }
+        if tk_info is not None:
+            entry['ticketek'] = tk_info
+        return entry
     except Exception:
         return {
             'name': server['name'],
@@ -339,6 +367,7 @@ def check_server_health(server):
         }
 
 def server_health_monitor():
+    global ticketek_sync
     while True:
         for server in INFRASTRUCTURE_SERVERS:
             result = check_server_health(server)
@@ -348,6 +377,22 @@ def server_health_monitor():
                     notify_dispatcher.queue_event('server_offline', server['name'])
                 elif not prev['online'] and result['online']:
                     notify_dispatcher.queue_event('server_online', server['name'])
+            tk = result.get('ticketek')
+            if isinstance(tk, dict):
+                prev_err = ticketek_sync.get('lastError')
+                new_err = tk.get('lastError')
+                if new_err and new_err != prev_err:
+                    notify_dispatcher.queue_event('ticketek_sync_error', f"{server['name']}: {new_err}")
+                elif prev_err and not new_err and tk.get('lastSuccessUtc'):
+                    notify_dispatcher.queue_event('ticketek_sync_recovered', server['name'])
+                ticketek_sync = {
+                    'enabled': bool(tk.get('enabled')),
+                    'showName': tk.get('showName'),
+                    'lastSuccessUtc': tk.get('lastSuccessUtc'),
+                    'lastAttemptUtc': tk.get('lastAttemptUtc'),
+                    'lastTicketCount': tk.get('lastTicketCount', 0),
+                    'lastError': new_err,
+                }
             server_health[server['name']] = result
         time.sleep(SERVER_CHECK_INTERVAL)
 
@@ -543,21 +588,44 @@ def fetch_ticket(ticket_code):
         return None
 
 
+_api_cache = {}
+_api_cache_lock = threading.Lock()
+EVENT_CACHE_TTL = 30.0
+STATS_CACHE_TTL = 2.0
+
+
+def _cached_fetch(key, ttl, loader):
+    now = time.monotonic()
+    with _api_cache_lock:
+        entry = _api_cache.get(key)
+        if entry is not None and now < entry[0]:
+            return entry[1]
+    val = loader()
+    if val is not None:
+        with _api_cache_lock:
+            _api_cache[key] = (time.monotonic() + ttl, val)
+    return val
+
+
 def fetch_current_event():
-    """GET /Events/Current"""
-    try:
-        data = api_get("/Events/Current").json()
-        return data.get('result') if data.get('success') else None
-    except Exception:
-        return None
+    """GET /Events/Current (cached briefly to avoid hammering the API across open tabs)"""
+    def _load():
+        try:
+            data = api_get("/Events/Current").json()
+            return data.get('result') if data.get('success') else None
+        except Exception:
+            return None
+    return _cached_fetch('current_event', EVENT_CACHE_TTL, _load)
 
 def fetch_event_stats():
-    """GET /Events/Stats"""
-    try:
-        data = api_get("/Events/Stats").json()
-        return data.get('result') if data.get('success') else None
-    except Exception:
-        return None
+    """GET /Events/Stats (cached briefly to avoid hammering SQL Server across open tabs)"""
+    def _load():
+        try:
+            data = api_get("/Events/Stats").json()
+            return data.get('result') if data.get('success') else None
+        except Exception:
+            return None
+    return _cached_fetch('event_stats', STATS_CACHE_TTL, _load)
 
 def fetch_gates():
     """GET /Gates/Gates"""
@@ -637,6 +705,33 @@ def _b64url(data):
 def _b64url_decode(text):
     return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
 
+_webauthn_challenges = {}
+_webauthn_challenges_lock = threading.Lock()
+WEBAUTHN_CHALLENGE_TTL = 120.0
+
+
+def _store_webauthn_challenge(challenge_bytes):
+    now = time.monotonic()
+    nonce = _b64url(os.urandom(16))
+    with _webauthn_challenges_lock:
+        expired = [k for k, (exp, _) in _webauthn_challenges.items() if now >= exp]
+        for k in expired:
+            del _webauthn_challenges[k]
+        _webauthn_challenges[nonce] = (now + WEBAUTHN_CHALLENGE_TTL, challenge_bytes)
+    session['webauthn_challenge_id'] = nonce
+
+
+def _pop_webauthn_challenge():
+    nonce = session.pop('webauthn_challenge_id', None)
+    if not nonce:
+        raise ValueError("Missing WebAuthn challenge")
+    with _webauthn_challenges_lock:
+        entry = _webauthn_challenges.pop(nonce, None)
+    if not entry or time.monotonic() >= entry[0]:
+        raise ValueError("Expired or invalid WebAuthn challenge")
+    return entry[1]
+
+
 def passkeys_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -678,7 +773,7 @@ def webauthn_register_options():
         ),
     )
 
-    session['webauthn_challenge'] = _b64url(options.challenge)
+    _store_webauthn_challenge(options.challenge)
     session['webauthn_user_id'] = _b64url(user_id)
 
     return app.response_class(
@@ -691,7 +786,7 @@ def webauthn_register_options():
 @passkeys_required
 def webauthn_register_verify():
     try:
-        challenge = _b64url_decode(session.pop('webauthn_challenge'))
+        challenge = _pop_webauthn_challenge()
         user_id_b64 = session.pop('webauthn_user_id')
 
         verification = verify_registration_response(
@@ -725,7 +820,7 @@ def webauthn_login_options():
         user_verification=UserVerificationRequirement.REQUIRED,
     )
 
-    session['webauthn_challenge'] = _b64url(options.challenge)
+    _store_webauthn_challenge(options.challenge)
 
     return app.response_class(
         response=options_to_json(options),
@@ -739,7 +834,7 @@ def webauthn_login_verify():
     if login_rate_limited(request.remote_addr or 'unknown'):
         return jsonify({'success': False, 'error': 'Too many attempts'}), 429
     try:
-        challenge = _b64url_decode(session.pop('webauthn_challenge'))
+        challenge = _pop_webauthn_challenge()
         body = request.get_json()
 
         # Find credential by raw ID
@@ -778,6 +873,11 @@ def webauthn_login_verify():
 # ============================================
 # Server Health Endpoint
 # ============================================
+
+@app.route('/health/live')
+def health_live():
+    """Process-only liveness probe: never calls external dependencies."""
+    return jsonify({'status': 'alive'})
 
 @app.route('/health')
 def health():
@@ -911,6 +1011,7 @@ def dashboard_data():
         },
         'turnstiles': merged,
         'servers': list(server_health.values()),
+        'ticketekSync': ticketek_sync,
         'apiOnline': stats is not None
     }
 
@@ -981,13 +1082,17 @@ def ticket():
         ticket_status = result.get('ticketStatus', {})
         status_name = ticket_status.get('name', '')
         is_valid = result.get('isValid', False)
+        status_key = 'success' if is_valid else ('already_used' if status_name.lower() == 'used' else status_name.lower())
+        source = result.get('source') or ''
+        gate = result.get('gate')
 
         return jsonify({
-            'status': 'success' if is_valid else status_name.lower(),
+            'status': status_key,
             'message': f'{result.get("m1", "")} - {result.get("m2", "")}',
-            'deviceName': result.get('gate', 'Unknown'),
+            'deviceName': gate or source or 'Ticket',
             'usedDate': result.get('usedDate'),
-            'gate': result.get('gate'),
+            'gate': gate,
+            'source': source,
             'ticketStatus': status_name,
             'data': result
         })
@@ -1186,6 +1291,25 @@ def push_vapid_key():
     """Return VAPID public key for client-side push subscription"""
     return jsonify({'publicKey': _vapid_public})
 
+def _is_public_https_push_endpoint(endpoint):
+    if not isinstance(endpoint, str) or len(endpoint) > 2048:
+        return False
+    parsed = urlparse(endpoint)
+    if parsed.scheme != 'https' or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().rstrip('.')
+    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local') or host.endswith('.svc') or host.endswith('.internal'):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            return False
+    except ValueError:
+        if '.' not in host:
+            return False
+    return True
+
+
 @app.route('/api/push/subscribe', methods=['POST'])
 @login_required
 def push_subscribe():
@@ -1194,8 +1318,12 @@ def push_subscribe():
         return jsonify({'error': 'Web Push not configured'}), 501
     sub = request.get_json(silent=True)
     endpoint = sub.get('endpoint') if isinstance(sub, dict) else None
-    # The server will POST to this URL: only accept public https push services.
-    if not isinstance(endpoint, str) or urlparse(endpoint).scheme != 'https':
+    keys = sub.get('keys') if isinstance(sub, dict) else None
+    # The server will POST to this URL: only accept public https push services with valid keys.
+    if (not _is_public_https_push_endpoint(endpoint)
+            or not isinstance(keys, dict)
+            or not isinstance(keys.get('p256dh'), str) or not keys.get('p256dh').strip()
+            or not isinstance(keys.get('auth'), str) or not keys.get('auth').strip()):
         return jsonify({'error': 'Invalid subscription'}), 400
     webpush_channel.add_subscription(sub)
     return jsonify({'success': True})
@@ -1250,6 +1378,12 @@ def device_register(data):
     name = ts['name']
     ip = _text(data.get('ip', 'unknown'), 64)
 
+    # Clean up any previous registration on the same socket so disconnect cannot leave stale state.
+    for old_name, info in list(connected_devices.items()):
+        if info['sid'] == request.sid and old_name != name:
+            del connected_devices[old_name]
+            leave_room(old_name, namespace='/devices')
+
     connected_devices[name] = {
         'sid': request.sid,
         'connected_at': datetime.now().isoformat(),
@@ -1282,8 +1416,13 @@ def device_disconnected(*args):
 
 @socketio.on('health', namespace='/devices')
 def device_health_event(data):
-    """Receive health report via Socket.IO (same logic as POST /api/health)"""
-    store_device_health(data)
+    """Receive health report via Socket.IO (bound to the device this socket registered as)."""
+    ts = _device_for_sid(request.sid)
+    if not ts or not isinstance(data, dict):
+        return
+    bound = dict(data)
+    bound['device'] = ts['name']
+    store_device_health(bound)
 
 @socketio.on('status_change', namespace='/devices')
 def device_status_change(data):

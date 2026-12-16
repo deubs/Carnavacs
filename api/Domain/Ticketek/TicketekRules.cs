@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Domain.Helpers;
 
@@ -38,15 +39,25 @@ namespace Carnavacs.Api.Domain.Ticketek
             return long.TryParse(code, out barcode) && barcode > 0;
         }
 
+        private static readonly Regex RowMarkerRegex = new(@"^(.*?)\s*[Ff]\d+$", RegexOptions.Compiled);
+
         /// <summary>
-        /// Sector of a Ticketek section: the text before the row marker 'F'
-        /// ("PLATEA AF12" → "PLATEA A"); sections without one are "Popular". Same rule as the
-        /// sector stats query in EventRepository.
+        /// Sector of a Ticketek section: the text before the trailing row marker 'F&lt;digits&gt;'
+        /// ("PLATEA AF12" → "PLATEA A", "PREFERENCIAL F3" → "PREFERENCIAL"); sections without one
+        /// are "Popular".
         /// </summary>
         public static string SectorName(string? section)
         {
-            int f = section?.IndexOf("F", StringComparison.OrdinalIgnoreCase) ?? -1; // SQL CHARINDEX ignores case too
-            return f > 0 ? section![..f].Trim() : "Popular";
+            if (string.IsNullOrWhiteSpace(section))
+                return "Popular";
+            var match = RowMarkerRegex.Match(section.Trim());
+            if (match.Success)
+            {
+                var name = match.Groups[1].Value.Trim();
+                if (name.Length > 0)
+                    return name;
+            }
+            return "Popular";
         }
 
         /// <param name="row">The row for this barcode (tonight's show first), or null if unknown.</param>
@@ -75,7 +86,7 @@ namespace Carnavacs.Api.Domain.Ticketek
                 result.TicketStatus = TicketStatus.OK;
                 result.GrantedByStatus = true;
                 result.M1 = "BIENVENIDO";
-                result.M2 = $"ADELANTE {result.TicketType.Truncate(8, "")}";
+                result.M2 = $"PASE {result.TicketType.Truncate(11, "")}";
                 return result;
             }
 
@@ -101,7 +112,7 @@ namespace Carnavacs.Api.Domain.Ticketek
                 result.TicketStatus = TicketStatus.OK;
                 result.IsReplay = true;
                 result.M1 = "BIENVENIDO";
-                result.M2 = $"ADELANTE {result.TicketType.Truncate(8, "")}";
+                result.M2 = $"PASE {result.TicketType.Truncate(11, "")}";
                 return result;
             }
 
@@ -128,7 +139,7 @@ namespace Carnavacs.Api.Domain.Ticketek
             // Read-only check: active, tonight and unused.
             result.TicketStatus = TicketStatus.OK;
             result.M1 = "BIENVENIDO";
-            result.M2 = $"ADELANTE {result.TicketType.Truncate(8, "")}";
+            result.M2 = $"PASE {result.TicketType.Truncate(11, "")}";
             return result;
         }
     }

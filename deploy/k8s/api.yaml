@@ -25,11 +25,12 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # Losing one node must leave a replica on the other.
+      # Spread across nodes when both are up, but allow surge/rollout on the surviving node if one is down.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
+          matchLabelKeys: [pod-template-hash]
           labelSelector:
             matchLabels: { app.kubernetes.io/name: carnaval-api }
       # Fail over quickly when a node dies during a night (default is 300 s).
@@ -42,11 +43,15 @@ spec:
         runAsGroup: 1654
         fsGroup: 1654
         seccompProfile: { type: RuntimeDefault }
-      terminationGracePeriodSeconds: 20
+      terminationGracePeriodSeconds: 35
       containers:
         - name: api
           image: carnaval-api:local
           imagePullPolicy: IfNotPresent
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
           ports:
             - { name: http, containerPort: 8080 }
           env:

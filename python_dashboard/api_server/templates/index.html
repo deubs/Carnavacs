@@ -21,6 +21,7 @@
                 <div class="hstat hstat-used"><span class="hstat-val" id="stat-c-used">0</span><span class="hstat-lbl">C.Used</span></div>
                 <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-c-rem">0</span><span class="hstat-lbl">C.Rem</span></div>
                 <div class="hstat hstat-pistol"><span class="hstat-val" id="stat-pistols">0</span><span class="hstat-lbl">Pistols</span></div>
+                <div class="hstat" id="hstat-tk-sync" style="display:none" title="Ticketek sync status"><span class="hstat-val" id="stat-tk-sync">--</span><span class="hstat-lbl">T.Sync</span></div>
             </div>
             <div class="header-actions">
                 <button id="led-toggle" class="header-btn led-toggle-btn" title="Show device/server status">
@@ -129,11 +130,17 @@
                                data.status === 'already_used' ? '&#9888;' : '&#10007;';
 
             toast.className = `toast ${statusClass}`;
+            const sourceSuffix = (data.source && data.source !== (data.deviceName || data.device))
+                ? ` · ${esc(data.source)}` : '';
+            const detailParts = [data.message || data.status];
+            if (data.usedDate && !String(detailParts[0]).includes(data.usedDate)) {
+                detailParts.push(`(${data.usedDate})`);
+            }
             toast.innerHTML = `
                 <span class="toast-icon">${statusIcon}</span>
                 <div class="toast-content">
-                    <span class="toast-device">${esc(data.deviceName || data.device)}</span>
-                    <span class="toast-message">${esc(data.message || data.status)}</span>
+                    <span class="toast-device">${esc(data.deviceName || data.device)}${sourceSuffix}</span>
+                    <span class="toast-message">${esc(detailParts.join(' '))}</span>
                 </div>
             `;
 
@@ -248,6 +255,32 @@
             const pistols = data.turnstiles.filter(t => t.pistol === 'On' && t.online).length;
             document.getElementById('stat-pistols').textContent = pistols;
 
+            // Ticketek sync health
+            const tkSyncBox = document.getElementById('hstat-tk-sync');
+            const tkSyncVal = document.getElementById('stat-tk-sync');
+            if (tkSyncBox && tkSyncVal) {
+                const tk = data.ticketekSync;
+                if (tk && tk.enabled) {
+                    tkSyncBox.style.display = '';
+                    if (tk.lastError) {
+                        tkSyncVal.textContent = 'ERR';
+                        tkSyncVal.style.color = '#ef4444';
+                        tkSyncBox.title = 'Ticketek sync error: ' + tk.lastError;
+                    } else if (tk.lastSuccessUtc) {
+                        const ageSec = Math.max(0, Math.floor((Date.now() - Date.parse(tk.lastSuccessUtc)) / 1000));
+                        tkSyncVal.textContent = ageSec < 60 ? (ageSec + 's') : (Math.floor(ageSec / 60) + 'm');
+                        tkSyncVal.style.color = ageSec > 60 ? '#f59e0b' : '#22c55e';
+                        tkSyncBox.title = 'Ticketek sync OK (' + (tk.showName || '') + '), last ' + ageSec + 's ago';
+                    } else {
+                        tkSyncVal.textContent = 'WAIT';
+                        tkSyncVal.style.color = '#f59e0b';
+                        tkSyncBox.title = 'Ticketek sync waiting for first round';
+                    }
+                } else {
+                    tkSyncBox.style.display = 'none';
+                }
+            }
+
             // Online devices count
             const online = data.turnstiles.filter(t => t.online).length;
             document.getElementById('stat-online').textContent = online + ' online';
@@ -262,6 +295,9 @@
             if (data.event) {
                 document.getElementById('event-name').textContent = data.event.showName || data.event.nombre;
                 document.getElementById('event-date').textContent = new Date(data.event.fecha).toLocaleDateString();
+            } else {
+                document.getElementById('event-name').textContent = 'No active event';
+                document.getElementById('event-date').textContent = '';
             }
         }
 
@@ -328,7 +364,7 @@
             const date = new Date(isoString);
             const now = new Date();
             const diffMs = now - date;
-            const diffSec = Math.floor(diffMs / 1000);
+            const diffSec = Math.max(0, Math.floor(diffMs / 1000));
 
             if (diffSec < 60) return `${diffSec}s ago`;
             if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
@@ -545,8 +581,10 @@
                     checkDeviceAlerts(data.turnstiles);
                     checkServerAlerts(data.servers);
 
-                    if (!gridBuilt) {
+                    const hasGates = data.turnstiles.some(t => Boolean(t.gate));
+                    if (!gridBuilt || (!window._gridHasGates && hasGates)) {
                         buildGrid(data);
+                        window._gridHasGates = hasGates;
                     } else {
                         updateGrid(data);
                     }
@@ -554,12 +592,14 @@
                 .catch(error => {
                     console.error('Error:', error);
                     setConnectionStatus(false, false, 'Connection Error');
+                })
+                .finally(() => {
+                    setTimeout(fetchData, 1000);
                 });
         }
 
-        // Initial fetch and start polling
+        // Initial fetch (next poll scheduled after each response completes to prevent pile-ups)
         fetchData();
-        setInterval(fetchData, 1000);
     </script>
     <script>
         // Ticket search functionality
@@ -574,7 +614,11 @@
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({ticket: ticketCode})
             })
-            .then(r => r.json())
+            .then(r => {
+                if (r.status === 401) { window.location.href = '/login'; throw new Error('Session expired'); }
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
             .then(data => {
                 showTicketToast(data);
                 if (data.status === 'success') {

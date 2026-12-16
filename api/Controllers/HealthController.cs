@@ -68,7 +68,7 @@ namespace Carnavacs.Api.Controllers
             var database = await CheckDatabaseAsync();
             var report = new HealthReport
             {
-                Status = database.Connected ? "healthy" : "degraded",
+                Status = (database.Connected && database.SchemaReady) ? "healthy" : "degraded",
                 Timestamp = DateTime.UtcNow.ToString("o"),
             };
 
@@ -78,15 +78,7 @@ namespace Carnavacs.Api.Controllers
                 report.UptimeSeconds = (long)(DateTime.UtcNow - _startTime).TotalSeconds;
                 report.System = await GetSystemInfoAsync();
                 report.Database = database;
-                report.Ticketek = new TicketekSyncInfo
-                {
-                    Enabled = _configuration.GetValue<bool>("TicketApi:Sync"),
-                    ShowName = _ticketek.ShowName,
-                    LastSuccessUtc = _ticketek.LastSuccessUtc,
-                    LastAttemptUtc = _ticketek.LastAttemptUtc,
-                    LastTicketCount = _ticketek.LastTicketCount,
-                    LastError = _ticketek.LastError,
-                };
+                report.Ticketek = await GetTicketekSyncInfoAsync(database);
             }
 
             return new ApiResponse<HealthReport>
@@ -136,6 +128,49 @@ namespace Carnavacs.Api.Controllers
             };
         }
 
+        private async Task<TicketekSyncInfo> GetTicketekSyncInfoAsync(DatabaseInfo database)
+        {
+            bool enabled = _configuration.GetValue<bool>("TicketApi:Sync");
+            var info = new TicketekSyncInfo
+            {
+                Enabled = enabled,
+                ShowName = _ticketek.ShowName,
+                LastSuccessUtc = _ticketek.LastSuccessUtc,
+                LastAttemptUtc = _ticketek.LastAttemptUtc,
+                LastTicketCount = _ticketek.LastTicketCount,
+                LastError = _ticketek.LastError,
+            };
+
+            if (!enabled || !database.Connected || !database.SchemaReady)
+                return info;
+
+            try
+            {
+                var cs = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_dbContext.ConnectionString) { ConnectTimeout = 3 };
+                await using var conn = new Microsoft.Data.SqlClient.SqlConnection(cs.ConnectionString);
+                await conn.OpenAsync();
+                var row = await conn.QueryFirstOrDefaultAsync<TicketekSyncInfo>(new CommandDefinition(@"
+                    SELECT TOP 1
+                        Showname AS ShowName,
+                        LastSuccessUtc,
+                        LastAttemptUtc,
+                        LastTicketCount,
+                        LastError
+                    FROM dbo.TicketekSyncWatermarks
+                    ORDER BY LastAttemptUtc DESC", commandTimeout: 3));
+                if (row != null)
+                {
+                    row.Enabled = enabled;
+                    return row;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not read cluster-wide Ticketek sync status");
+            }
+            return info;
+        }
+
         private async Task<DatabaseInfo> CheckDatabaseAsync()
         {
             var sw = Stopwatch.StartNew();
@@ -145,11 +180,12 @@ namespace Carnavacs.Api.Controllers
                 var cs = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_dbContext.ConnectionString) { ConnectTimeout = 3 };
                 await using var conn = new Microsoft.Data.SqlClient.SqlConnection(cs.ConnectionString);
                 await conn.OpenAsync();
-                // Columns added by scripts/Migrations/2027-01-ticketek-validation.sql. Without them
-                // every validation would fail: keep the replica out of the VIP and say why.
+                // Columns and tables added by scripts/Migrations/2027-01-ticketek-validation.sql.
+                // Without them every validation or sync would fail: keep the replica out of the VIP and say why.
                 int schema = await conn.QuerySingleAsync<int>(new CommandDefinition(@"
                     SELECT CASE WHEN COL_LENGTH('dbo.TicketekTickets', 'UsedRequestId') IS NULL
                                   OR COL_LENGTH('dbo.QREntradasLecturas', 'RequestId') IS NULL
+                                  OR OBJECT_ID('dbo.TicketekSyncWatermarks', 'U') IS NULL
                                 THEN 0 ELSE 1 END", commandTimeout: 3));
                 sw.Stop();
                 if (schema == 0)

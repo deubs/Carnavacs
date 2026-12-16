@@ -106,13 +106,15 @@ COMMAND_POLL_INTERVAL = 5   # seconds
 # 	10:	u'9'
 # }
 
+MAX_BARCODE_LEN = 128
+
 scancodes = {
-    0: None, 1: u'ESC', 2: u'1', 3: u'2', 4: u'3', 5: u'4', 6: u'5', 7: u'6', 8: u'7', 9: u'8',
-    10: u'9', 11: u'0', 12: u'_', 13: u'=', 14: u'BKSP', 15: u'TAB', 16: u'Q', 17: u'W', 18: u'E', 19: u'R',
-    20: u'T', 21: u'Y', 22: u'U', 23: u'I', 24: u'O', 25: u'P', 26: u'[', 27: u']', 28: u'CRLF', 29: u'LCTRL',
+    2: u'1', 3: u'2', 4: u'3', 5: u'4', 6: u'5', 7: u'6', 8: u'7', 9: u'8',
+    10: u'9', 11: u'0', 12: u'-', 13: u'=', 16: u'Q', 17: u'W', 18: u'E', 19: u'R',
+    20: u'T', 21: u'Y', 22: u'U', 23: u'I', 24: u'O', 25: u'P', 26: u'[', 27: u']', 28: u'CRLF',
     30: u'A', 31: u'S', 32: u'D', 33: u'F', 34: u'G', 35: u'H', 36: u'J', 37: u'K', 38: u'L', 39: u';',
     40: u'"', 41: u'`', 43: u'\\', 44: u'Z', 45: u'X', 46: u'C', 47: u'V', 48: u'B', 49: u'N',
-    50: u'M', 51: u',', 52: u'.', 53: u'/', 54: u'RSHFT', 56: u'LALT', 100: u'RALT'
+    50: u'M', 51: u',', 52: u'.', 53: u'/'
 }
 
 idev = None
@@ -160,17 +162,27 @@ class ScannerManager:
 
     def detect_scanner(self):
         """Detect available scanner device"""
+        found = (None, None)
         try:
-            devices = [InputDevice(path) for path in list_devices()]
-            for device in devices:
-                if any(name in device.name for name in [
-                    "IMAGER 2D", "BF SCAN SCAN KEYBOARD", "NT USB Keyboard",
-                    "TMS HIDKeyBoard", "ZKRFID R400", "BARCODE SCANNER"
-                ]):
-                    return device.path, device.name
+            for path in list_devices():
+                dev = None
+                try:
+                    dev = InputDevice(path)
+                    if any(name in dev.name for name in [
+                        "IMAGER 2D", "BF SCAN SCAN KEYBOARD", "NT USB Keyboard",
+                        "TMS HIDKeyBoard", "ZKRFID R400", "BARCODE SCANNER"
+                    ]):
+                        found = (dev.path, dev.name)
+                        break
+                finally:
+                    if dev is not None:
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
         except Exception as e:
             logger.warning("scanner_detect_error", error=str(e))
-        return None, None
+        return found
 
     def connect(self):
         """Connect to scanner device"""
@@ -197,6 +209,11 @@ class ScannerManager:
             self.connected = False
             self.disconnect_count += 1
             self.last_disconnect_time = datetime.now().isoformat()
+            if self.device is not None:
+                try:
+                    self.device.close()
+                except Exception:
+                    pass
             self.device = None
             logger.warning("scanner_disconnected",
                           disconnect_count=self.disconnect_count,
@@ -219,17 +236,20 @@ class ScannerManager:
                         # the start of a code: never glue its tail onto the next scan.
                         barcode = ''
                         continue
-                    if True:
-                        if event.type == ecodes.EV_KEY:
-                            eventdata = categorize(event)
-                            if eventdata.keystate == 1:  # Keydown
-                                scancode = eventdata.scancode
-                                if scancode == 28:  # Enter
-                                    if barcode:
-                                        self.code_queue.put(barcode)
-                                    barcode = ''
-                                else:
-                                    key = scancodes.get(scancode, NOT_RECOGNIZED_KEY)
+                    if event.type == ecodes.EV_KEY:
+                        eventdata = categorize(event)
+                        if eventdata.keystate == 1:  # Keydown
+                            scancode = eventdata.scancode
+                            if scancode == 28:  # Enter
+                                if barcode:
+                                    try:
+                                        self.code_queue.put_nowait(barcode)
+                                    except queue.Full:
+                                        pass
+                                barcode = ''
+                            else:
+                                key = scancodes.get(scancode, NOT_RECOGNIZED_KEY)
+                                if key and len(barcode) < MAX_BARCODE_LEN:
                                     barcode = barcode + key
             except OSError as e:
                 # Device disconnected (typical USB disconnect error)
@@ -362,24 +382,35 @@ def readPort(serialP, q:queue, pause: PauseDeviceTOKEN):
         Serial port communication with GM65 barcode reader
     """
     print("Serial Port Opened")
-    breading = True
-    bcode = True
-    if serialP.isOpen():
-        while breading:
-            print("Reading Serial Port")
-            data = ""
-            bcode = True
-            if not pause.is_paused:
-                while bcode:
-                    if q.empty():
-                        cmdRet = serialP.read().decode()
-                        if (cmdRet == '\r' or cmdRet == '\n'):
-                            q.put(data)
-                            bcode = False
-                        else:
-                            data += str(cmdRet)
-    else:
+    if not serialP.isOpen():
         print("Port is Closed")
+        return
+
+    data = ""
+    while True:
+        try:
+            raw = serialP.read()
+            if not raw:
+                continue
+            if pause.is_paused:
+                data = ""
+                if hasattr(serialP, 'reset_input_buffer'):
+                    serialP.reset_input_buffer()
+                continue
+            ch = raw.decode('ascii', errors='ignore')
+            if ch in ('\r', '\n'):
+                if data:
+                    try:
+                        q.put_nowait(data)
+                    except queue.Full:
+                        pass
+                    data = ""
+            elif ch and len(data) < MAX_BARCODE_LEN:
+                data += ch
+        except Exception as e:
+            logmessage('error', f'GM65 serial read error: {e}')
+            data = ""
+            time.sleep(0.5)
 
 
 def initSerialPort():
@@ -455,32 +486,38 @@ def enableGate():
         print("Release RELAYS")
         logmessage('info', 'RELEASE RELAYS')
         wiringpi.digitalWrite(GPIO_RELAY_OUT, wiringpi.GPIO.HIGH)
-        if "baliza" in platform.node() or "vehiculos" in platform.node():
-            time.sleep(1)
-            bHole = False
-        else:
-            bHole = ISRSignal(1)
-        # Lock again in every case: after the person passed or after the timeout.
-        logmessage('info', 'ACTIVATE RELAYS')
-        wiringpi.digitalWrite(GPIO_RELAY_OUT, wiringpi.GPIO.LOW)
-        return not bHole
+        try:
+            if "baliza" in platform.node() or "vehiculos" in platform.node():
+                time.sleep(1)
+                bHole = False
+            else:
+                bHole = ISRSignal(1)
+            return not bHole
+        finally:
+            # Lock again in every case: passed, timed out, or interrupted by exception/signal.
+            wiringpi.digitalWrite(GPIO_RELAY_OUT, wiringpi.GPIO.LOW)
+            logmessage('info', 'ACTIVATE RELAYS')
     else:
         if "vehiculos" in platform.node():
             # raspberry box delay for commute from ON to OFF
             logmessage('info', 'RELEASE RELAYS')
             rasp_relay_out.on()
-            time.sleep(1)
-            rasp_relay_out.off()
-            logmessage('info', 'ACTIVATE RELAYS')
-            return True
+            try:
+                time.sleep(1)
+                return True
+            finally:
+                rasp_relay_out.off()
+                logmessage('info', 'ACTIVATE RELAYS')
         else:
             print("release RELAY")
             logmessage('info', 'RELEASE RELAYS')
-            rasp_relay_out.on()            
-            bHole = ISRSignal(0)
-            logmessage('info', 'ACTIVATE RELAYS')
-            rasp_relay_out.off()
-            return not bHole
+            rasp_relay_out.on()
+            try:
+                bHole = ISRSignal(0)
+                return not bHole
+            finally:
+                rasp_relay_out.off()
+                logmessage('info', 'ACTIVATE RELAYS')
 
 
 def printSTATUS(lcd):
@@ -524,9 +561,17 @@ def apicall(code, request_id):
         logmessage('error', f'API request failed: {e}')
     return dict(API_FAILED)
 
+class _NullLCD:
+    """No-op fallback when the I2C LCD cannot be initialized, so validation still works."""
+    def lcd_init(self):
+        pass
+    def lcd_string(self, message, line):
+        pass
+
+
 BINITLCD = False
 def initLCD():
-    lcd = None
+    global BINITLCD
     try:
         lcd = LCDI2C.LCD()
         lcd.lcd_init()
@@ -535,27 +580,73 @@ def initLCD():
         logmessage('info', 'LCD INIT')
         time.sleep(2)
         BINITLCD = True
+        return lcd
     except Exception as e:
-        logmessage('critical', 'LCD DID NOT INIT')
+        logmessage('critical', f'LCD DID NOT INIT: {e}')
         BINITLCD = False
-    return lcd
+        return _NullLCD()
+
+
+class DailyTicketLog:
+    """Appends scanned tickets to tickets_YYYY-MM-DD.txt, rotating at midnight and pruning old files."""
+    MAX_DAYS = 14
+
+    def __init__(self, directory):
+        self.directory = directory
+        self._current_day = None
+        self._file = None
+        self._ensure_open()
+
+    def _prune_old(self):
+        try:
+            files = sorted(
+                f for f in os.listdir(self.directory)
+                if f.startswith('tickets_') and f.endswith('.txt')
+            )
+            for old in files[:-self.MAX_DAYS]:
+                try:
+                    os.remove(join(self.directory, old))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _ensure_open(self):
+        today = date.today().isoformat()
+        if self._file is not None and self._current_day == today:
+            return
+        self.close()
+        try:
+            if not exists(self.directory):
+                makedirs(self.directory, exist_ok=True)
+            self._file = open(join(self.directory, f'tickets_{today}.txt'), 'a')
+            self._current_day = today
+            self._prune_old()
+        except Exception as e:
+            logmessage('critical', e)
+            self._file = None
+
+    def write(self, text):
+        self._ensure_open()
+        if self._file is not None:
+            self._file.write(text)
+
+    def flush(self):
+        if self._file is not None:
+            self._file.flush()
+
+    def close(self):
+        if self._file is not None:
+            try:
+                self._file.close()
+            except Exception:
+                pass
+            self._file = None
 
 
 def createFile():
-    """
-    Creates log file for read codes
-    """
-    fdir = join(workingdir, 'tickets')
-    if not exists(fdir):
-        makedirs(fdir)
-    f = None
-    dt = date.today().isoformat()
-    try:
-        fname = join(fdir, f'tickets_{dt}.txt')
-        f = open(fname, "a")
-    except Exception as e:
-        logmessage('critical', e)
-    return f
+    """Creates a midnight-rotating log file for read codes."""
+    return DailyTicketLog(join(workingdir, 'tickets'))
 
 
 def logmessage(level, message):
@@ -606,12 +697,10 @@ def get_local_ip():
     """Get local IP address"""
     try:
         import socket
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect((checklan.target, 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((checklan.target, 80))
+            return s.getsockname()[0]
+    except Exception:
         return getattr(checklan, 'ipADDRESS', 'unknown')
 
 def get_device_health(display_ok=False):
@@ -821,12 +910,17 @@ class DashboardConnection:
             logger.warning("dashboard_ws_disconnected")
 
     def connect(self):
-        try:
-            self.sio.connect(self.url, namespaces=['/devices'],
-                            transports=['websocket', 'polling'],
-                            auth={'key': cfg.DASHBOARD_DEVICE_KEY})
-        except Exception as e:
-            logger.warning("dashboard_ws_connect_failed", error=str(e))
+        delay = 5
+        while True:
+            try:
+                self.sio.connect(self.url, namespaces=['/devices'],
+                                transports=['websocket', 'polling'],
+                                auth={'key': cfg.DASHBOARD_DEVICE_KEY})
+                return
+            except Exception as e:
+                logger.warning("dashboard_ws_connect_failed", error=str(e), retry_in=delay)
+                time.sleep(delay)
+                delay = min(delay * 2, 30)
 
     def emit_health(self, health_data):
         if self.sio.connected:
@@ -948,6 +1042,7 @@ def main():
     code = None
     request_id = None
     FAILURE_COUNT = 5
+    idle_shown = None
 
     while True:
         gm65data = None
@@ -988,6 +1083,7 @@ def main():
         # Process scanned code
         bfinalize_job = False
         if code is not None:
+            idle_shown = None
             pauseDevice.pauseDevice()
             if request_id is None:
                 request_id = uuid.uuid4().hex   # new scan; kept while retrying it
@@ -1026,6 +1122,9 @@ def main():
                     ticket_string = f'code: {code}, status: api failed permanent, timestamp: {datetime.now()} \n'
                     bfinalize_job = True
                     FAILURE_COUNT = 5  # Reset for next code
+                else:
+                    # Brief backoff so a 1-3 s replica/VIP failover doesn't burn all retries in <200 ms.
+                    time.sleep(0.5)
 
             if bfinalize_job:
                 code = None
@@ -1035,11 +1134,17 @@ def main():
                 fhandler.write(ticket_string)
                 fhandler.flush()
         else:
-            # Idle state - show status
+            # Idle state - redraw only when entering idle or when the idle banner changes.
             if scanner_manager.connected:
-                lcd.lcd_string(cfg.idle_text(), l1)
-                lcd.lcd_string("NUEVO INGRESO", l2)
-            # Watchdog thread handles "DESCONECTADA" display
+                banner = cfg.idle_text()
+                if idle_shown != banner:
+                    lcd.lcd_string(banner, l1)
+                    lcd.lcd_string("NUEVO INGRESO", l2)
+                    idle_shown = banner
+            else:
+                idle_shown = None
+            # Watchdog thread handles "DESCONECTADA" display; avoid 100% CPU busy-loop.
+            time.sleep(0.05)
             
 
 if __name__ == '__main__':

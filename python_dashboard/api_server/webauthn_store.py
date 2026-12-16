@@ -4,6 +4,7 @@ The database lives in DASHBOARD_DATA_DIR (default: ./data next to this file), wh
 writable by the service user and must not be served or committed.
 """
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -17,10 +18,15 @@ _lock = threading.Lock()
 _initialized = False
 
 
+@contextlib.contextmanager
 def _connect():
     conn = sqlite3.connect(DB_FILE, timeout=5)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _init():

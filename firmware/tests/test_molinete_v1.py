@@ -124,3 +124,81 @@ def test_scanner_drops_keys_typed_while_paused():
 
     assert q.get_nowait() == '34'
     assert q.empty()
+
+
+def test_enable_gate_relocks_relay_on_exception(monkeypatch):
+    """If ISRSignal raises mid-unlock, the relay must still be re-locked (fail-closed)."""
+    monkeypatch.setattr(fw.platform, 'node', lambda: 'tango01')
+    writes = []
+    stub_gpio = type('GPIO', (), {'HIGH': 1, 'LOW': 0})
+    stub_wp = type('wiringpi', (), {'GPIO': stub_gpio, 'digitalWrite': staticmethod(lambda pin, val: writes.append((pin, val)))})
+    monkeypatch.setattr(fw, 'wiringpi', stub_wp, raising=False)
+    monkeypatch.setattr(fw, 'GPIO_RELAY_OUT', 7, raising=False)
+    monkeypatch.setattr(fw, 'ISRSignal', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('sensor error')))
+
+    with pytest.raises(RuntimeError):
+        fw.enableGate()
+
+    assert writes == [
+        (fw.GPIO_RELAY_OUT, 1),
+        (fw.GPIO_RELAY_OUT, 0),
+    ]
+
+
+def test_scanner_ignores_scancode_zero_and_modifiers_and_caps_length():
+    q = fw.queue.Queue(maxsize=1)
+    pause = fw.PauseDeviceTOKEN()
+    manager = fw.ScannerManager(q, pause)
+    manager.connected = True
+
+    def ev(code):
+        return mock.Mock(type=fw.ecodes.EV_KEY, code=code)
+
+    def read_loop():
+        # scancode 0 (None previously crashed), 29 (LCTRL), 54 (RSHFT), then 140x '1' (scancode 2), then Enter (28)
+        yield ev(0)
+        yield ev(29)
+        yield ev(54)
+        for _ in range(140):
+            yield ev(2)
+        yield ev(28)
+        manager.running = False
+
+    manager.device = mock.Mock(read_loop=read_loop)
+    with mock.patch.object(fw, 'categorize', lambda e: mock.Mock(keystate=1, scancode=e.code)):
+        manager.read_loop()
+
+    code = q.get_nowait()
+    assert len(code) == fw.MAX_BARCODE_LEN
+    assert code == '1' * fw.MAX_BARCODE_LEN
+
+
+def test_init_lcd_returns_null_fallback_on_error(monkeypatch):
+    monkeypatch.setattr(fw.LCDI2C, 'LCD', lambda: (_ for _ in ()).throw(OSError('no i2c')))
+    lcd = fw.initLCD()
+    assert lcd is not None
+    # Calling lcd_string on the fallback must not crash
+    lcd.lcd_string('TEST', fw.l1)
+
+
+def test_daily_ticket_log_rotates_and_prunes(tmp_path, monkeypatch):
+    import datetime as dt
+
+    class FakeDate(dt.date):
+        current = dt.date(2027, 1, 9)
+        @classmethod
+        def today(cls):
+            return cls.current
+
+    monkeypatch.setattr(fw, 'date', FakeDate)
+    log = fw.DailyTicketLog(str(tmp_path))
+    log.write('code: 1\n')
+    log.flush()
+    assert (tmp_path / 'tickets_2027-01-09.txt').read_text() == 'code: 1\n'
+
+    # Roll past midnight
+    FakeDate.current = dt.date(2027, 1, 10)
+    log.write('code: 2\n')
+    log.flush()
+    log.close()
+    assert (tmp_path / 'tickets_2027-01-10.txt').read_text() == 'code: 2\n'

@@ -1,5 +1,7 @@
+import logging
 import requests
 
+log = logging.getLogger('dashboard.notifications.slack')
 
 LEVEL_COLORS = {
     'critical': '#dc3545',
@@ -14,10 +16,12 @@ class SlackChannel:
 
     def send(self, title, body, level):
         color = LEVEL_COLORS.get(level, '#6c757d')
-        requests.post(self.webhook_url, json={
+        resp = requests.post(self.webhook_url, json={
             'attachments': [{
                 'color': color,
                 'title': title,
                 'text': body,
             }]
         }, timeout=10)
+        if not resp.ok:
+            log.warning("Slack send failed: HTTP %s %s", resp.status_code, resp.text[:200])

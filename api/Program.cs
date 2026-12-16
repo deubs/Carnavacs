@@ -23,7 +23,7 @@ var sqlConn = builder.Configuration.GetConnectionString("Carnaval")!;
 builder.Services.AddSingleton<DapperContext>(new DapperContext(sqlConn));
 builder.Services.AddSingleton<Carnavacs.Api.Infrastructure.TokenHandler>();
 builder.Services.AddSingleton<ApiKeyStore>();
-builder.Services.AddMemoryCache();
+builder.Services.AddMemoryCache(options => options.SizeLimit = 10_000);
 
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<LoginManager>();

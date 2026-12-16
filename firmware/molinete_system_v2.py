@@ -225,17 +225,23 @@ class ScannerManager:
                 for event in self.device.read_loop():
                     if not self.running:
                         break
-                    if not self.pause_token.is_paused:
-                        if event.type == ecodes.EV_KEY:
-                            eventdata = categorize(event)
-                            if eventdata.keystate == 1:  # Keydown
-                                scancode = eventdata.scancode
-                                if scancode == 28:  # Enter
-                                    if barcode:
-                                        self.code_queue.put(barcode)
-                                    barcode = ''
-                                else:
-                                    key = scancodes.get(scancode, NOT_RECOGNIZED_KEY)
+                    if self.pause_token.is_paused:
+                        barcode = ''
+                        continue
+                    if event.type == ecodes.EV_KEY:
+                        eventdata = categorize(event)
+                        if eventdata.keystate == 1:  # Keydown
+                            scancode = eventdata.scancode
+                            if scancode == 28:  # Enter
+                                if barcode:
+                                    try:
+                                        self.code_queue.put_nowait(barcode)
+                                    except queue.Full:
+                                        pass
+                                barcode = ''
+                            else:
+                                key = scancodes.get(scancode, '')
+                                if key and len(barcode) < 128:
                                     barcode = barcode + key
             except OSError as e:
                 logger.error("scanner_read_error", manager=self.name,
@@ -377,9 +383,11 @@ class AccessSystem(baseAccessSystem):
 
     def enableGate(self):
         self.gpio_out.on()
-        time.sleep(1.5)
-        self.gpio_out.off()
-        return True
+        try:
+            time.sleep(1.5)
+            return True
+        finally:
+            self.gpio_out.off()
 
     def main(self, lcd):
         """Main function"""
@@ -781,12 +789,17 @@ class DashboardConnection:
             logger.warning("dashboard_ws_disconnected")
 
     def connect(self):
-        try:
-            self.sio.connect(self.url, namespaces=['/devices'],
-                            transports=['websocket', 'polling'],
-                            auth={'key': cfg.DASHBOARD_DEVICE_KEY})
-        except Exception as e:
-            logger.warning("dashboard_ws_connect_failed", error=str(e))
+        delay = 5
+        while True:
+            try:
+                self.sio.connect(self.url, namespaces=['/devices'],
+                                transports=['websocket', 'polling'],
+                                auth={'key': cfg.DASHBOARD_DEVICE_KEY})
+                return
+            except Exception as e:
+                logger.warning("dashboard_ws_connect_failed", error=str(e), retry_in=delay)
+                time.sleep(delay)
+                delay = min(delay * 2, 30)
 
     def emit_health(self, health_data):
         if self.sio.connected:

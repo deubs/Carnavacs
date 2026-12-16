@@ -58,6 +58,7 @@ namespace Carnavacs.Api.Controllers
             string cacheKey = $"validate|{clientIP}|{code}|{requestId}";
             var pending = _cache.GetOrCreate(cacheKey, entry =>
             {
+                entry.Size = 1;
                 entry.AbsoluteExpirationRelativeToNow = IdempotencyWindow;
                 return ValidateOnceAsync(code, clientIP, requestId);
             })!;
@@ -106,8 +107,9 @@ namespace Carnavacs.Api.Controllers
 
                 apiResponse.Result = result;
 
-                // Notify dashboard (fire-and-forget, don't block validation response)
-                _ = _dashboard.NotifyAsync(code, clientIP, result);
+                // Notify dashboard (fire-and-forget, don't block validation response; skip duplicate replay toasts)
+                if (!result.IsReplay)
+                    _ = _dashboard.NotifyAsync(code, clientIP, result);
             }
             catch (Exception ex)
             {

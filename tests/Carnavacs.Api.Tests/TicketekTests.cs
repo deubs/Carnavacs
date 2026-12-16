@@ -81,12 +81,24 @@ public class TicketekTests
 
     [Theory]
     [InlineData("PLATEA AF12", "PLATEA A")]
+    [InlineData("PREFERENCIAL F3", "PREFERENCIAL")]
+    [InlineData("PALCO FAMILIAR F12", "PALCO FAMILIAR")]
+    [InlineData("OFICIAL", "Popular")]
     [InlineData("POPULAR", "Popular")]
     [InlineData(null, "Popular")]
     [InlineData("F1", "Popular")] // an F in first position is not a row marker
     public void Sector_name_drops_the_row_suffix(string? section, string expected)
     {
         Assert.Equal(expected, TicketekRules.SectorName(section));
+    }
+
+    [Fact]
+    public void Granted_ticketek_messages_fit_16_char_lcd_and_keep_sector()
+    {
+        var granted = TicketekRules.Decide(Row(section: "PLATEA AF12"), Show, burnAttempted: true, burnedNow: true);
+        Assert.True(granted.M1!.Length <= 16);
+        Assert.True(granted.M2!.Length <= 16);
+        Assert.Contains("PLATEA A", granted.M2);
     }
 
     [Fact]
@@ -120,6 +132,25 @@ public class TicketekTests
             new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal(123456789012, page.Tickets[0].Barcode);
         Assert.Equal(7, page.Tickets[0].Seat);
+    }
+
+    [Fact]
+    public void Sync_page_tolerates_null_and_empty_optional_fields()
+    {
+        const string json = """
+            {"tickets":[{"_id":"65a2","barcode":"123456789013","status":1,"sequence":null,"seat":null,
+                         "mjt":"","section":"POPULAR","showname":"N1","updatedAt":"","createdAt":null}],
+             "remainingTickets":0,"lastId":"65a2"}
+            """;
+        var page = JsonSerializer.Deserialize<Carnavacs.Api.Domain.Entities.Ticketek.ApiResponse>(json,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var t = Assert.Single(page.Tickets);
+        Assert.Equal(123456789013, t.Barcode);
+        Assert.Null(t.Sequence);
+        Assert.Null(t.Seat);
+        Assert.Null(t.Mjt);
+        Assert.Null(t.UpdatedAt);
+        Assert.Null(t.CreatedAt);
     }
 
     // --- through the HTTP pipeline, with the fake repository ---

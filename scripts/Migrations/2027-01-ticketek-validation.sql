@@ -45,13 +45,30 @@ IF COL_LENGTH('dbo.TicketekTickets', 'UsedRequestId') IS NULL
     ALTER TABLE dbo.TicketekTickets ADD UsedRequestId varchar(64) NULL;
 
 -- 3. Lookup by barcode is on the turnstile's critical path.
+-- Deferred via EXEC so SQL Server 2012 compiles after ALTER TABLE adds UsedAt/UsedDevice/UsedRequestId.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_TicketekTickets_Barcode' AND object_id = OBJECT_ID('dbo.TicketekTickets'))
-    CREATE INDEX IX_TicketekTickets_Barcode ON dbo.TicketekTickets (Barcode, Showname)
-        INCLUDE (Status, Section, UsedAt, UsedDevice);
+    EXEC(N'CREATE INDEX IX_TicketekTickets_Barcode ON dbo.TicketekTickets (Barcode, Showname)
+           INCLUDE (Status, Section, UsedAt, UsedDevice, UsedRequestId);');
 
--- 4. Last-sync query (MAX(UpdatedAt) per show).
+-- 4. Last-sync query (MAX(UpdatedAt) per show) and stats/sector aggregation per show.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_TicketekTickets_Showname_UpdatedAt' AND object_id = OBJECT_ID('dbo.TicketekTickets'))
     CREATE INDEX IX_TicketekTickets_Showname_UpdatedAt ON dbo.TicketekTickets (Showname, UpdatedAt);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_TicketekTickets_Showname_Status' AND object_id = OBJECT_ID('dbo.TicketekTickets'))
+    EXEC(N'CREATE INDEX IX_TicketekTickets_Showname_Status ON dbo.TicketekTickets (Showname, Status)
+           INCLUDE (Section, UsedAt);');
+
+-- 4b. Persistent Ticketek sync watermark & cluster-wide sync status (updated only when a full round finishes).
+IF OBJECT_ID(N'dbo.TicketekSyncWatermarks', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TicketekSyncWatermarks (
+        Showname        varchar(200) NOT NULL CONSTRAINT PK_TicketekSyncWatermarks PRIMARY KEY,
+        LastCompletedAt datetime     NULL,
+        LastSuccessUtc  datetime     NULL,
+        LastAttemptUtc  datetime     NULL,
+        LastTicketCount int          NOT NULL CONSTRAINT DF_TicketekSyncWatermarks_Count DEFAULT (0),
+        LastError       varchar(200) NULL
+    );
+END;
 
 -- 5. Reads of external tickets are logged by code (column name kept from the Quentro season).
 IF COL_LENGTH('dbo.QREntradasLecturas', 'QuentroCode') IS NULL
@@ -72,9 +89,12 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.Acceso
                    WHERE ic.object_id = OBJECT_ID('dbo.AccesosUbicacionesQR') AND ic.key_ordinal = 1 AND c.name = 'QRCodigo')
     CREATE INDEX IX_AccesosUbicacionesQR_QRCodigo ON dbo.AccesosUbicacionesQR (QRCodigo) INCLUDE (EstadoQrFk, VentaFk);
 
--- 7. Reads per ticket (multi-pass quota, "used at" time).
+-- 7. Reads per ticket (multi-pass quota, "used at" time) and event-window stats queries.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.QREntradasLecturas') AND name = 'IX_QREntradasLecturas_QrEntradaFk_Fecha')
     CREATE INDEX IX_QREntradasLecturas_QrEntradaFk_Fecha ON dbo.QREntradasLecturas (QrEntradaFk, Fecha);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.QREntradasLecturas') AND name = 'IX_QREntradasLecturas_Fecha')
+    EXEC(N'CREATE INDEX IX_QREntradasLecturas_Fecha ON dbo.QREntradasLecturas (Fecha)
+           INCLUDE (EstadoQrFk, AccesoDispositivoFk, QuentroCode, TicketType);');
 
 COMMIT TRANSACTION;
 

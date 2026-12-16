@@ -62,7 +62,7 @@ namespace Carnavacs.Api.Infrastructure
             }
             catch
             {
-                _transaction.Rollback();
+                try { _transaction.Rollback(); } catch { }
                 throw;
             }
             finally

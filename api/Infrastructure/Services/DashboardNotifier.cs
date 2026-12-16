@@ -43,7 +43,7 @@ namespace Carnavacs.Api.Infrastructure.Services
                     _ => "invalid"
                 };
 
-                var request = new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/ticket-event")
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/ticket-event")
                 {
                     Content = JsonContent.Create(new
                     {

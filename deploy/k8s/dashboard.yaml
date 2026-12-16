@@ -43,6 +43,8 @@ spec:
         runAsGroup: 10001
         fsGroup: 10001
         seccompProfile: { type: RuntimeDefault }
+      # Avoid stalling Recreate deploys for 30s on long-lived nginx WebSocket connections.
+      terminationGracePeriodSeconds: 10
       containers:
         - name: dashboard
           image: carnaval-dashboard:local
@@ -62,13 +64,13 @@ spec:
             - { name: data, mountPath: /data }
             - { name: site, mountPath: /etc/carnaval/site.json, subPath: site.json, readOnly: true }
             - { name: tmp, mountPath: /tmp }
-          # Flask listens on 127.0.0.1 only (nginx is the entry point): probe from inside.
+          # Flask listens on 127.0.0.1 only (nginx is the entry point): probe /health/live so an API/SQL blip never restarts the pod.
           livenessProbe:
             exec:
-              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health/live', timeout=3)"]
             initialDelaySeconds: 15
             periodSeconds: 20
-            timeoutSeconds: 6
+            timeoutSeconds: 5
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 384Mi }

@@ -61,7 +61,8 @@
           "path": "/logs/log-.txt",
           "rollingInterval": "Day",
           "rollOnFileSizeLimit": true,
-          "retainedFileCountLimit": 60,
+          "fileSizeLimitBytes": 52428800,
+          "retainedFileCountLimit": 5,
           "formatter": "Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact"
         }
       }

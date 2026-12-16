@@ -1,6 +1,9 @@
+import logging
 import threading
 import time
 from datetime import datetime, timedelta
+
+log = logging.getLogger('dashboard.notifications')
 
 
 # Event level mapping
@@ -11,6 +14,8 @@ EVENT_LEVELS = {
     'server_online': 'info',
     'scanner_disconnected': 'warning',
     'scanner_reconnected': 'info',
+    'ticketek_sync_error': 'critical',
+    'ticketek_sync_recovered': 'info',
 }
 
 # Emoji per level for message formatting
@@ -28,6 +33,8 @@ EVENT_LABELS = {
     'server_online': 'Server Online',
     'scanner_disconnected': 'Scanner Disconnected',
     'scanner_reconnected': 'Scanner Reconnected',
+    'ticketek_sync_error': 'Ticketek Sync Error',
+    'ticketek_sync_recovered': 'Ticketek Sync Recovered',
 }
 
 DEBOUNCE_SECONDS = 300  # 5 minutes
@@ -77,10 +84,12 @@ class NotificationDispatcher:
             batch = list(self._queue)
             self._queue.clear()
 
-        # Group events by type
+        # Group events by type and deduplicate targets within a batch while preserving order
         groups = {}
         for event_type, target_name, ts in batch:
-            groups.setdefault(event_type, []).append(target_name)
+            bucket = groups.setdefault(event_type, [])
+            if target_name not in bucket:
+                bucket.append(target_name)
 
         now = datetime.now()
         for event_type, targets in groups.items():
@@ -94,7 +103,7 @@ class NotificationDispatcher:
                 try:
                     channel.send(title, body, level)
                 except Exception as e:
-                    print(f"Notification channel {channel.__class__.__name__} error: {e}")
+                    log.warning("Notification channel %s error: %s", channel.__class__.__name__, e)
 
     @staticmethod
     def _format_message(event_type, targets):

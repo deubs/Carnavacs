@@ -40,14 +40,15 @@ namespace Carnavacs.Api.Infrastructure
                 SELECT DISTINCT ad.*
                 FROM [dbo].[AccesosDispositivos] ad
                 INNER JOIN QREntradasLecturas l ON l.AccesoDispositivoFk = ad.Id
-                WHERE CAST(l.Fecha AS DATE) = CAST(@eventDate AS DATE)
+                WHERE l.Fecha >= @fechaInicio
+                  AND l.Fecha <= @fechaFin
                   AND l.EstadoQrFk = 5
                   AND ad.PuertaIngresoId IS NOT NULL
                 ORDER BY ad.nroserie";
 
             var devices = await Connection.QueryAsync<AccessDevice>(
                 query,
-                new { eventDate = currentEvent.Fecha },
+                new { fechaInicio = currentEvent.Fecha.Subtract(TimeSpan.FromMinutes(600)), fechaFin = currentEvent.FechaFin },
                 Transaction);
             return devices.ToList();
         }
@@ -81,8 +82,8 @@ namespace Carnavacs.Api.Infrastructure
 
         internal async Task<AccessDevice> GetDeviceAsync(string deviceId)
         {
-            string query = "SELECT * FROM [AccesosDispositivos] WHERE NroSerie=@deviceId";
-            AccessDevice device = await Connection.QuerySingleOrDefaultAsync<AccessDevice>(query, new { deviceId }, Transaction);
+            string query = "SELECT TOP 1 * FROM [AccesosDispositivos] WHERE NroSerie=@deviceId ORDER BY Id";
+            AccessDevice? device = await Connection.QueryFirstOrDefaultAsync<AccessDevice>(query, new { deviceId }, Transaction);
             
             if (device == null)
             {

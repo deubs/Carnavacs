@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   api:
     runs-on: ubuntu-latest
@@ -43,7 +47,7 @@ jobs:
       - name: Vulnerable packages
         run: |
           dotnet list api/Carnavacs.Api.csproj package --vulnerable --include-transitive | tee vuln.txt
-          ! grep -q "has the following vulnerable packages" vuln.txt
+          grep -q "has no vulnerable packages" vuln.txt
 
   python:
     runs-on: ubuntu-latest
@@ -74,6 +78,15 @@ jobs:
         run: |
           ! docker run --rm carnaval-dashboard:ci 2> err.txt
           grep -q FLASK_SECRET_KEY err.txt
+      - name: API image refuses to start without config
+        run: |
+          ! docker run --rm carnaval-api:ci 2> api_err.txt
+      - name: Validate deploy scripts and k8s manifests
+        run: |
+          bash -n deploy/k8s/deploy.sh
+          bash -n python_dashboard/deploy/deploy.sh
+          bash -n python_dashboard/deploy/firewall-nftables.sh
+          docker run --rm -v "$PWD/deploy/k8s/nginx.conf:/etc/nginx/conf.d/default.conf:ro" nginxinc/nginx-unprivileged:1.29-alpine nginx -t
 
   secrets:
     runs-on: ubuntu-latest

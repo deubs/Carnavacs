@@ -37,19 +37,22 @@
 
         public virtual TicketType GetType()
         {
+            if (string.IsNullOrEmpty(Code) || Code.Length < 2)
+                return TicketType.Desconocido;
+
             int sys = 0;
             Int32.TryParse(Code.Substring(0, 2), out sys);
             if (sys == 10)
             {
+                if (Code.Length < 4)
+                    return TicketType.Desconocido;
                 Int32.TryParse(Code.Substring(2, 2), out sys);
                 return (TicketType)sys;
             }
-            if (sys > 41) 
+            if (sys > 41)
                 return TicketType.Ubicacion;
 
             return TicketType.Desconocido;
-
-
         }
 
     }

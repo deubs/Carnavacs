@@ -30,6 +30,7 @@
 #
 #--------------------------------------
 import platform
+import threading
 from lcd_text import to_lcd
 try:
     import smbus2 as smbus
@@ -58,32 +59,39 @@ E_DELAY = 0.0005
 
 #Open I2C interface
 print(platform.node())
-if "raspi" in platform.node() or "vehiculos" in platform.node():
-    bus = smbus.SMBus(1)  # Rev 1 Pi uses 0
-else:
-    bus = smbus.SMBus(3)  # Rev 1 Pi uses 0
+bus = None
 i2c = 0
-for device in range(128):
-    try:
-        bus.read_byte(device)
-        i2c = device
-        print(hex(i2c))
-    except: # exception if read_byte fails
-        pass
+try:
+    if "raspi" in platform.node() or "vehiculos" in platform.node():
+        bus = smbus.SMBus(1)  # Rev 1 Pi uses 0
+    else:
+        bus = smbus.SMBus(3)  # Rev 1 Pi uses 0
+    for device in (0x27, 0x3F, 0x26):
+        try:
+            bus.read_byte(device)
+            i2c = device
+            print(hex(i2c))
+            break
+        except Exception:
+            pass
+except Exception as e:
+    print(f"I2C init error: {e}")
 
 I2C_ADDR = i2c
 
 class LCD(object):
-  
+    _lock = threading.RLock()
+
     def lcd_init(self):
     # Initialise display
-        self.lcd_byte(0x33,LCD_CMD) # 110011 Initialise
-        self.lcd_byte(0x32,LCD_CMD) # 110010 Initialise
-        self.lcd_byte(0x06,LCD_CMD) # 000110 Cursor move direction
-        self.lcd_byte(0x0C,LCD_CMD) # 001100 Display On,Cursor Off, Blink Off 
-        self.lcd_byte(0x28,LCD_CMD) # 101000 Data length, number of lines, font size
-        self.lcd_byte(0x01,LCD_CMD) # 000001 Clear display
-        time.sleep(E_DELAY)
+        with self._lock:
+            self.lcd_byte(0x33,LCD_CMD) # 110011 Initialise
+            self.lcd_byte(0x32,LCD_CMD) # 110010 Initialise
+            self.lcd_byte(0x06,LCD_CMD) # 000110 Cursor move direction
+            self.lcd_byte(0x0C,LCD_CMD) # 001100 Display On,Cursor Off, Blink Off 
+            self.lcd_byte(0x28,LCD_CMD) # 101000 Data length, number of lines, font size
+            self.lcd_byte(0x01,LCD_CMD) # 000001 Clear display
+            time.sleep(E_DELAY)
 
 
     def lcd_byte(self, bits, mode):
@@ -119,13 +127,14 @@ class LCD(object):
 
     def lcd_string(self, message, line):
         # Send string to display
-        try:
-            message = to_lcd(message, LCD_WIDTH)
-            self.lcd_byte(line, LCD_CMD)
-            for i in range(LCD_WIDTH):
-                self.lcd_byte(ord(message[i]),LCD_CHR)
-        except Exception as e:
-            print(e)
+        with self._lock:
+            try:
+                message = to_lcd(message, LCD_WIDTH)
+                self.lcd_byte(line, LCD_CMD)
+                for i in range(LCD_WIDTH):
+                    self.lcd_byte(ord(message[i]),LCD_CHR)
+            except Exception as e:
+                print(e)
 
 
     def main(self):

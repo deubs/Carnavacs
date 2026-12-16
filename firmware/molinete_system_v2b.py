@@ -243,8 +243,10 @@ class AccessSystem(baseAccessSystem):
 
     def enableGate(self):
         self.gpio_out.on()
-        time.sleep(2)
-        self.gpio_out.off()
+        try:
+            time.sleep(2)
+        finally:
+            self.gpio_out.off()
 
 
     def initInputDevice(self, queue):
