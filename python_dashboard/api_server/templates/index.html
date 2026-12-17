@@ -4,50 +4,74 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ title }}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/styles.css') }}?v=2">
+    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/styles.css') }}?v=10">
 </head>
 <body>
     <!-- Header -->
     <header class="header">
-        <div class="header-content">
-            <h1 class="header-title">{{ title }}</h1>
-            <div class="live-indicator">
-                <span class="live-dot"></span>
-                <span class="live-text">Live</span>
+        <div class="header-row">
+            <div class="event-info">
+                <h1 class="header-title" id="event-name">Loading...</h1>
+                <span class="event-date" id="event-date"></span>
+            </div>
+            <div class="header-stats">
+                <div class="hstat"><span class="hstat-val" id="stat-issued">0</span><span class="hstat-lbl" id="lbl-issued">T.Sold</span></div>
+                <div class="hstat hstat-used"><span class="hstat-val" id="stat-q-used">0</span><span class="hstat-lbl" id="lbl-q-used">T.Used</span></div>
+                <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-q-rem">0</span><span class="hstat-lbl" id="lbl-q-rem">T.Rem</span></div>
+                <div class="hstat hstat-used"><span class="hstat-val" id="stat-c-used">0</span><span class="hstat-lbl">C.Used</span></div>
+                <div class="hstat hstat-remaining"><span class="hstat-val" id="stat-c-rem">0</span><span class="hstat-lbl">C.Rem</span></div>
+                <div class="hstat hstat-pistol"><span class="hstat-val" id="stat-pistols">0</span><span class="hstat-lbl">Pistols</span></div>
+                <div class="hstat" id="hstat-tk-sync" style="display:none" title="Ticketek sync status"><span class="hstat-val" id="stat-tk-sync">--</span><span class="hstat-lbl">T.Sync</span></div>
+            </div>
+            <div class="header-actions">
+                <button id="led-toggle" class="header-btn led-toggle-btn" title="Show device/server status">
+                    <span id="led-toggle-online">0</span>/<span id="led-toggle-total">0</span>
+                </button>
+                {% if passkeys_enabled %}<button id="register-passkey" class="header-btn" title="Register passkey" onclick="registerPasskey()">&#128274;</button>{% endif %}
+                <a href="{{ url_for('logout') }}" class="header-btn" title="Log out">&#9211;</a>
+                <button id="notification-bell" class="header-btn" title="Enable push notifications">&#128276;</button>
+                <button id="search-toggle" class="header-btn" title="Search ticket">&#128269;</button>
+                <div class="live-indicator">
+                    <span class="live-dot"></span>
+                    <span class="live-text">Live</span>
+                </div>
+            </div>
+        </div>
+        <!-- Collapsible search bar -->
+        <div id="search-bar" class="search-bar hidden">
+            <input type="text" id="ticket-search" class="search-input" placeholder="Search or validate ticket..." autocomplete="off">
+            <button id="search-btn" class="search-button" title="Search">&#128269;</button>
+            <button id="scan-btn" class="scan-button" title="Scan barcode with camera">&#128247;</button>
+        </div>
+        <!-- Collapsible LED panel -->
+        <div id="led-panel" class="led-panel hidden">
+            <div class="led-panel-section">
+                <div class="led-panel-label">Devices <span id="panel-online">0</span>/<span id="panel-total">0</span></div>
+                <div id="device-leds" class="device-leds"></div>
+            </div>
+            <div class="led-panel-section">
+                <div class="led-panel-label">Servers</div>
+                <div id="server-leds" class="server-leds"></div>
             </div>
         </div>
     </header>
 
-    <!-- Stats Bar -->
-    <section class="stats-bar">
-        <div class="stat-card">
-            <span class="stat-value" id="stat-total">0</span>
-            <span class="stat-label">Total Devices</span>
+    <!-- Toast Notifications Container -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Camera Scanner Overlay -->
+    <div id="scanner-overlay" class="scanner-overlay hidden">
+        <div class="scanner-header">
+            <span class="scanner-title">Scan Barcode</span>
+            <button id="scanner-close" class="scanner-close-btn">&times;</button>
         </div>
-        <div class="stat-card stat-unlocked">
-            <span class="stat-value" id="stat-unlocked">0</span>
-            <span class="stat-label">Unlocked</span>
-        </div>
-        <div class="stat-card stat-locked">
-            <span class="stat-value" id="stat-locked">0</span>
-            <span class="stat-label">Locked</span>
-        </div>
-        <div class="stat-card stat-pistol">
-            <span class="stat-value" id="stat-pistols">0</span>
-            <span class="stat-label">Active Pistols</span>
-        </div>
-        <div class="stat-card stat-codes">
-            <span class="stat-value" id="stat-codes">0</span>
-            <span class="stat-label">Total Codes</span>
-        </div>
-    </section>
+        <div id="scanner-reader" class="scanner-reader"></div>
+        <div class="scanner-hint">Point the camera at a barcode</div>
+    </div>
 
     <!-- Main Grid -->
     <main class="main-container">
-        <div id="turnstile-grid" class="turnstile-grid"></div>
+        <div id="turnstile-grid"></div>
     </main>
 
     <!-- Footer -->
@@ -56,123 +80,633 @@
             <span class="connection-dot connected"></span>
             <span class="connection-text">Connected</span>
         </div>
-        <span class="footer-info">Polling every 1s</span>
+        <span class="footer-info" id="stat-online">0 online</span>
     </footer>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js" integrity="sha512-q/dWJ3kcmjBLU4Qc47E4A9kTB4m3wuTY7vkFJDTZKjTs8jhyGQnaUrxa0Ytd0ssMZhbNua9hE+E7Qv1j+DyZwA==" crossorigin="anonymous"></script>
+    <!-- Served locally (static/vendor): the venue network may have no internet access. -->
+    <script src="{{ url_for('static', filename='vendor/socket.io.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/html5-qrcode.min.js') }}"></script>
     <script type="text/javascript" charset="utf-8">
+        // Every value that comes from the server, a device or a ticket goes through esc()
+        // before it is placed in an HTML template string.
+        function esc(value) {
+            return String(value === null || value === undefined ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
         var socket = io();
-        socket.on('connect', function() {
-            socket.emit('my event', {data: 'I\'m connected!'});
+
+        // Listen for ticket validation events
+        socket.on('ticket_validated', function(data) {
+            showTicketToast(data);
+            if (data.status === 'success') {
+                flashDeviceCard(data.deviceName);
+            }
         });
+
+        // Listen for blade status changes via Socket.IO (instant update on card)
+        socket.on('turnstile_status', function(data) {
+            const cards = document.querySelectorAll('.turnstile-card');
+            const status = data.status === 'unlocked' ? 'unlocked' : 'locked';
+            cards.forEach(card => {
+                if (card.dataset.device === data.device) {
+                    const badge = card.querySelector('.status-badge');
+                    badge.textContent = status;
+                    badge.className = 'status-badge ' + status;
+                    card.classList.remove('locked', 'unlocked');
+                    card.classList.add(status);
+                }
+            });
+        });
+
+        // Show toast notification for ticket events
+        function showTicketToast(data) {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const statusClass = data.status === 'success' ? 'toast-success' :
+                                data.status === 'already_used' ? 'toast-warning' : 'toast-error';
+            const statusIcon = data.status === 'success' ? '&#10003;' :
+                               data.status === 'already_used' ? '&#9888;' : '&#10007;';
+
+            toast.className = `toast ${statusClass}`;
+            const sourceSuffix = (data.source && data.source !== (data.deviceName || data.device))
+                ? ` · ${esc(data.source)}` : '';
+            const detailParts = [data.message || data.status];
+            if (data.usedDate && !String(detailParts[0]).includes(data.usedDate)) {
+                detailParts.push(`(${data.usedDate})`);
+            }
+            toast.innerHTML = `
+                <span class="toast-icon">${statusIcon}</span>
+                <div class="toast-content">
+                    <span class="toast-device">${esc(data.deviceName || data.device)}${sourceSuffix}</span>
+                    <span class="toast-message">${esc(detailParts.join(' '))}</span>
+                </div>
+            `;
+
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add('toast-fade-out');
+                setTimeout(() => toast.remove(), 300);
+            }, 4000);
+        }
+
+        // Flash device card on successful validation (no-op, blink effects removed)
+        function flashDeviceCard(deviceName) {}
     </script>
     <script>
-        const url = '/fps';
-        let previousState = {};
+        const url = '/dashboard-data';
+        let prevState = {}; // Track previous device state for change detection
+
+        // Detect device state changes and show alerts
+        function checkDeviceAlerts(turnstiles) {
+            turnstiles.forEach(t => {
+                const prev = prevState[t.name];
+                if (!prev) return; // Skip first poll
+
+                const h = t.health || {};
+                const ph = prev.health || {};
+
+                // Device went offline
+                if (prev.online && !t.online) {
+                    showAlertToast(t.name, 'Device OFFLINE', 'error');
+                }
+                // Device came back online
+                if (!prev.online && t.online) {
+                    showAlertToast(t.name, 'Device back online', 'success');
+                }
+                // Scanner disconnected
+                if (ph.scanner && !h.scanner) {
+                    showAlertToast(t.name, 'Scanner disconnected', 'error');
+                }
+                // Scanner reconnected
+                if (!ph.scanner && h.scanner) {
+                    showAlertToast(t.name, 'Scanner reconnected', 'success');
+                }
+                // Display disconnected
+                if (ph.display && !h.display) {
+                    showAlertToast(t.name, 'Display disconnected', 'warning');
+                }
+                // Network error
+                if (ph.network && !h.network) {
+                    showAlertToast(t.name, 'Network error', 'error');
+                }
+                // Blades unlocked/locked - now handled via Socket.IO (turnstile_status event)
+                // Polling is too slow to catch the transient unlock/lock cycle
+            });
+
+            // Save current state
+            turnstiles.forEach(t => {
+                prevState[t.name] = { online: t.online, status: t.status, health: Object.assign({}, t.health || {}) };
+            });
+        }
+
+        function showAlertToast(device, message, level) {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const cls = level === 'success' ? 'toast-success' : level === 'warning' ? 'toast-warning' : 'toast-error';
+            const icon = level === 'success' ? '&#10003;' : level === 'warning' ? '&#9888;' : '&#9888;';
+
+            toast.className = `toast ${cls}`;
+            toast.innerHTML = `
+                <span class="toast-icon">${icon}</span>
+                <div class="toast-content">
+                    <span class="toast-device">${esc(device)}</span>
+                    <span class="toast-message">${esc(message)}</span>
+                </div>
+            `;
+
+            container.appendChild(toast);
+            // Alert toasts stay longer (8s)
+            setTimeout(() => {
+                toast.classList.add('toast-fade-out');
+                setTimeout(() => toast.remove(), 300);
+            }, 8000);
+        }
 
         // Update summary statistics
         function updateStats(data) {
-            const total = data.length;
-            const unlocked = data.filter(t => t.status === 'unlocked').length;
-            const locked = data.filter(t => t.status === 'locked').length;
-            const pistols = data.filter(t => t.pistol === 'On').length;
-            const codes = data.reduce((sum, t) => sum + (parseInt(t.codes) || 0), 0);
+            // Public sales. Ticketek (default): sold/used/remaining from the API.
+            // Quentro (2026, only when the dashboard is connected to a box): issued from the box.
+            var useQuentro = !!(data.quentro && data.quentro.connected);
+            var qIssued, qUsed, qRem;
+            if (useQuentro) {
+                qIssued = Number(data.quentro.issued) || 0;
+                qUsed = Number(data.stats.externalUsed) || 0;
+                qRem = qIssued - qUsed;
+            } else {
+                qIssued = Number(data.stats.ticketekSold) || 0;
+                qUsed = Number(data.stats.ticketekUsed) || 0;
+                qRem = Number(data.stats.ticketekRemaining) || 0;
+            }
+            var prefix = useQuentro ? 'Q.' : 'T.';
+            document.getElementById('lbl-issued').textContent = prefix + (useQuentro ? 'Issued' : 'Sold');
+            document.getElementById('lbl-q-used').textContent = prefix + 'Used';
+            document.getElementById('lbl-q-rem').textContent = prefix + 'Rem';
+            document.getElementById('stat-issued').textContent = qIssued.toLocaleString();
+            document.getElementById('stat-q-used').textContent = qUsed.toLocaleString();
+            document.getElementById('stat-q-rem').textContent = qRem.toLocaleString();
 
-            document.getElementById('stat-total').textContent = total;
-            document.getElementById('stat-unlocked').textContent = unlocked;
-            document.getElementById('stat-locked').textContent = locked;
+            // Collaborator stats from API
+            document.getElementById('stat-c-used').textContent = (data.stats.collaboratorUsed || 0).toLocaleString();
+            document.getElementById('stat-c-rem').textContent = (data.stats.collaboratorRemaining || 0).toLocaleString();
+
+            // Local stats
+            const pistols = data.turnstiles.filter(t => t.pistol === 'On' && t.online).length;
             document.getElementById('stat-pistols').textContent = pistols;
-            document.getElementById('stat-codes').textContent = codes.toLocaleString();
+
+            // Ticketek sync health
+            const tkSyncBox = document.getElementById('hstat-tk-sync');
+            const tkSyncVal = document.getElementById('stat-tk-sync');
+            if (tkSyncBox && tkSyncVal) {
+                const tk = data.ticketekSync;
+                if (tk && tk.enabled) {
+                    tkSyncBox.style.display = '';
+                    if (tk.lastError) {
+                        tkSyncVal.textContent = 'ERR';
+                        tkSyncVal.style.color = '#ef4444';
+                        tkSyncBox.title = 'Ticketek sync error: ' + tk.lastError;
+                    } else if (tk.lastSuccessUtc) {
+                        const ageSec = Math.max(0, Math.floor((Date.now() - Date.parse(tk.lastSuccessUtc)) / 1000));
+                        tkSyncVal.textContent = ageSec < 60 ? (ageSec + 's') : (Math.floor(ageSec / 60) + 'm');
+                        tkSyncVal.style.color = ageSec > 60 ? '#f59e0b' : '#22c55e';
+                        tkSyncBox.title = 'Ticketek sync OK (' + (tk.showName || '') + '), last ' + ageSec + 's ago';
+                    } else {
+                        tkSyncVal.textContent = 'WAIT';
+                        tkSyncVal.style.color = '#f59e0b';
+                        tkSyncBox.title = 'Ticketek sync waiting for first round';
+                    }
+                } else {
+                    tkSyncBox.style.display = 'none';
+                }
+            }
+
+            // Online devices count
+            const online = data.turnstiles.filter(t => t.online).length;
+            document.getElementById('stat-online').textContent = online + ' online';
+
+            // Update device LED panel
+            updateDevicePanel(data.turnstiles);
+
+            // Update server LED panel
+            updateServerPanel(data.servers);
+
+            // Update event info
+            if (data.event) {
+                document.getElementById('event-name').textContent = data.event.showName || data.event.nombre;
+                document.getElementById('event-date').textContent = new Date(data.event.fecha).toLocaleDateString();
+            } else {
+                document.getElementById('event-name').textContent = 'No active event';
+                document.getElementById('event-date').textContent = '';
+            }
+        }
+
+        // Toggle LED panel
+        document.getElementById('led-toggle').addEventListener('click', function() {
+            document.getElementById('led-panel').classList.toggle('hidden');
+        });
+
+        // Update device LED panel
+        function updateDevicePanel(turnstiles) {
+            const panel = document.getElementById('device-leds');
+            const onlineCount = turnstiles.filter(t => t.online).length;
+            document.getElementById('panel-online').textContent = onlineCount;
+            document.getElementById('panel-total').textContent = turnstiles.length;
+            document.getElementById('led-toggle-online').textContent = onlineCount;
+            document.getElementById('led-toggle-total').textContent = turnstiles.length;
+
+            panel.innerHTML = turnstiles.map(t => `
+                <div class="device-led ${t.online ? 'online' : 'offline'}" title="${esc(t.name)}: ${t.online ? 'Online' : 'Offline'}">
+                    <span class="led-dot"></span>
+                    <span class="led-name">${esc(String(t.name).replace('moli', ''))}</span>
+                </div>
+            `).join('');
+        }
+
+        // Update server LED panel
+        let prevServerState = {};
+        function updateServerPanel(servers) {
+            if (!servers) return;
+            const panel = document.getElementById('server-leds');
+            panel.innerHTML = servers.map(s => {
+                const m = s.metrics || {};
+                const hasMetrics = m.cpuPercent !== undefined;
+                let tooltip = `${s.name} (${s.ip}): ${s.online ? 'Online' : 'Offline'}`;
+                if (s.online) tooltip += `\nResponse: ${s.response_time_ms}ms`;
+                if (hasMetrics) tooltip += `\nCPU: ${Math.round(m.cpuPercent)}% | Mem: ${Math.round(m.memoryPercent)}% | Disk: ${Math.round(m.diskPercent)}%`;
+                return `<div class="server-led ${s.online ? 'online' : 'offline'}" title="${esc(tooltip)}">
+                    <span class="led-dot"></span>
+                    <span class="led-name">${esc(s.name)}</span>
+                </div>`;
+            }).join('');
+        }
+
+        function checkServerAlerts(servers) {
+            if (!servers) return;
+            servers.forEach(s => {
+                const prev = prevServerState[s.name];
+                if (!prev) return;
+                if (prev.online && !s.online) {
+                    showAlertToast(s.name, 'Server OFFLINE', 'error');
+                }
+                if (!prev.online && s.online) {
+                    showAlertToast(s.name, 'Server back online', 'success');
+                }
+            });
+            servers.forEach(s => {
+                prevServerState[s.name] = { online: s.online };
+            });
+        }
+
+        // Format last seen time
+        function formatLastSeen(isoString) {
+            if (!isoString) return 'Never';
+            const date = new Date(isoString);
+            const now = new Date();
+            const diffMs = now - date;
+            const diffSec = Math.max(0, Math.floor(diffMs / 1000));
+
+            if (diffSec < 60) return `${diffSec}s ago`;
+            if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+            if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+            return date.toLocaleDateString();
+        }
+
+        // Send remote command to device
+        function sendCommand(device, command) {
+            const cmdNames = {
+                'reboot': 'REBOOT',
+                'shutdown': 'SHUTDOWN',
+                'restart_service': 'RESTART SERVICE',
+                'lcd_init': 'REINIT LCD'
+            };
+            if (!confirm(`Send ${cmdNames[command] || command} to ${device}?`)) return;
+
+            fetch(`/api/commands/${encodeURIComponent(device)}`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({command})
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    alert(data.message);
+                } else {
+                    alert('Error: ' + (data.error || 'Unknown error'));
+                }
+            })
+            .catch(err => alert('Failed to send command: ' + err));
         }
 
         // Create turnstile card element
-        function createTurnstileCard(moli) {
+        function createTurnstileCard(moli, gateLbl) {
             const card = document.createElement('div');
+            card.dataset.device = moli.name;
+            updateTurnstileCard(card, moli, gateLbl);
+            return card;
+        }
+
+        // Update an existing card's content without destroying it
+        function updateTurnstileCard(card, moli, gateLbl) {
             const statusClass = moli.status === 'locked' ? 'locked' : 'unlocked';
             const pistolActive = moli.pistol === 'On';
+            const num = v => Number(v) || 0;
+            const isOnline = moli.online;
+            const health = moli.health || {};
 
-            // Check for state change
-            const prevState = previousState[moli.name];
-            const hasChanged = prevState && (
-                prevState.status !== moli.status ||
-                prevState.pistol !== moli.pistol ||
-                prevState.codes !== moli.codes
-            );
-
-            card.className = `turnstile-card ${statusClass}${hasChanged ? ' state-changed' : ''}`;
+            card.className = `turnstile-card ${statusClass}${isOnline ? '' : ' offline'}`;
             card.innerHTML = `
+                ${gateLbl ? `<span class="card-gate-label">${esc(gateLbl)}</span>` : ''}
                 <div class="card-header">
-                    <h3 class="card-title">${moli.name}</h3>
-                    <span class="status-badge ${statusClass}">${moli.status}</span>
+                    <h3 class="card-title">${esc(moli.friendlyName || moli.name)}</h3>
+                    <span class="status-badge ${statusClass}">${statusClass}</span>
                 </div>
                 <div class="card-body">
                     <div class="card-row">
                         <span class="card-label">Pistol</span>
                         <span class="pistol-indicator ${pistolActive ? 'active' : ''}">
                             <span class="pistol-dot"></span>
-                            ${moli.pistol}
+                            ${pistolActive ? 'On' : 'Off'}
                         </span>
                     </div>
                     <div class="card-row">
                         <span class="card-label">Codes</span>
-                        <span class="codes-value">${moli.codes}</span>
+                        <span class="codes-value">${num(moli.codes).toLocaleString()}</span>
+                    </div>
+                    <div class="health-indicators">
+                        <span class="health-chip ${health.scanner ? 'ok' : 'error'}" title="Scanner ${health.scanner ? 'Connected' : 'Disconnected'}">SCN</span>
+                        ${num(health.scanner_disconnects) > 0 ? `<span class="health-warn" title="Disconnects: ${num(health.scanner_disconnects)}, Reconnects: ${num(health.scanner_reconnects)}">! ${num(health.scanner_disconnects)}</span>` : ''}
+                        <span class="health-chip ${health.display ? 'ok' : 'error'}" title="Display ${health.display ? 'Connected' : 'Disconnected'}">LCD</span>
+                        <span class="health-chip ${health.network ? 'ok' : 'error'}" title="Network ${health.network ? 'OK' : 'Error'}">NET</span>
+                        ${health.cpu !== undefined ? `<span class="health-cpu" title="CPU Usage">${Math.round(num(health.cpu))}%</span>` : ''}
+                        ${health.temperature ? `<span class="health-temp" title="Temperature">${num(health.temperature)}&deg;C</span>` : ''}
+                        <span class="health-time" title="Last update">${esc(formatLastSeen(health.last_seen))}</span>
                     </div>
                 </div>
+                <div class="card-actions">
+                    <button data-command="reboot" title="Reboot Device">PWR</button>
+                    <button data-command="restart_service" title="Restart Service">RST</button>
+                    <button data-command="lcd_init" title="Reinit LCD">LCD</button>
+                    <button data-command="shutdown" class="btn-danger" title="Shutdown">OFF</button>
+                </div>
             `;
-
-            // Store current state
-            previousState[moli.name] = {
-                status: moli.status,
-                pistol: moli.pistol,
-                codes: moli.codes
-            };
-
-            return card;
         }
 
+        // Command buttons: one listener for the whole grid. The device name is read from the
+        // card's data attribute, never written into an inline handler.
+        document.getElementById('turnstile-grid').addEventListener('click', function(e) {
+            const button = e.target.closest('button[data-command]');
+            if (!button) return;
+            const card = button.closest('.turnstile-card');
+            if (card && card.dataset.device) sendCommand(card.dataset.device, button.dataset.command);
+        });
+
         // Update connection status
-        function setConnectionStatus(connected, message = '') {
+        function setConnectionStatus(connected, apiOnline, message = '') {
             const statusEl = document.getElementById('connection-status');
             const dot = statusEl.querySelector('.connection-dot');
             const text = statusEl.querySelector('.connection-text');
 
             if (connected) {
                 dot.className = 'connection-dot connected';
-                text.textContent = 'Connected';
+                text.textContent = apiOnline ? 'Connected' : 'API Offline';
             } else {
                 dot.className = 'connection-dot disconnected';
                 text.textContent = message || 'Disconnected';
             }
         }
 
+        let gridBuilt = false;
+
+        // Build grid layout once (first load)
+        function buildGrid(data) {
+            const grid = document.getElementById('turnstile-grid');
+            grid.innerHTML = '';
+
+            const groups = {};
+            data.turnstiles.forEach(moli => {
+                const gate = moli.gate || 'Sin Puerta';
+                if (!groups[gate]) groups[gate] = [];
+                groups[gate].push(moli);
+            });
+
+            const sorted = Object.keys(groups).sort((a, b) => {
+                const countA = groups[a].reduce((sum, t) => sum + (t.codes || 0), 0);
+                const countB = groups[b].reduce((sum, t) => sum + (t.codes || 0), 0);
+                return countB - countA;
+            });
+
+            const multiGates = sorted.filter(g => groups[g].length > 2);
+            const singleGates = sorted.filter(g => groups[g].length <= 2);
+
+            multiGates.forEach(gateName => {
+                const gateCount = groups[gateName].reduce((sum, t) => sum + (t.codes || 0), 0);
+                const section = document.createElement('div');
+                section.className = 'gate-section';
+                section.dataset.gate = gateName;
+                section.innerHTML = `<div class="gate-header">
+                    <span class="gate-name">${esc(gateName)}</span>
+                    <span class="gate-count">${gateCount.toLocaleString()}</span>
+                </div>`;
+                const gateGrid = document.createElement('div');
+                gateGrid.className = 'turnstile-grid';
+                groups[gateName].forEach(moli => {
+                    gateGrid.appendChild(createTurnstileCard(moli));
+                });
+                section.appendChild(gateGrid);
+                grid.appendChild(section);
+            });
+
+            if (singleGates.length > 0) {
+                const section = document.createElement('div');
+                section.className = 'gate-section';
+                const gateGrid = document.createElement('div');
+                gateGrid.className = 'turnstile-grid';
+                singleGates.forEach(gateName => {
+                    groups[gateName].forEach(moli => {
+                        gateGrid.appendChild(createTurnstileCard(moli, gateName));
+                    });
+                });
+                section.appendChild(gateGrid);
+                grid.appendChild(section);
+            }
+
+            gridBuilt = true;
+        }
+
+        // Update existing cards in-place (no DOM rebuild)
+        function updateGrid(data) {
+            // Update gate counts
+            const groups = {};
+            data.turnstiles.forEach(moli => {
+                const gate = moli.gate || 'Sin Puerta';
+                if (!groups[gate]) groups[gate] = [];
+                groups[gate].push(moli);
+            });
+
+            document.querySelectorAll('.gate-section[data-gate]').forEach(section => {
+                const gateName = section.dataset.gate;
+                if (groups[gateName]) {
+                    const countEl = section.querySelector('.gate-count');
+                    if (countEl) {
+                        const total = groups[gateName].reduce((sum, t) => sum + (t.codes || 0), 0);
+                        countEl.textContent = total.toLocaleString();
+                    }
+                }
+            });
+
+            // Update each card by data-device attribute
+            data.turnstiles.forEach(moli => {
+                const card = Array.from(document.querySelectorAll('.turnstile-card'))
+                    .find(c => c.dataset.device === moli.name);
+                if (card) {
+                    const gateLbl = card.querySelector('.card-gate-label');
+                    updateTurnstileCard(card, moli, gateLbl ? gateLbl.textContent : null);
+                }
+            });
+        }
+
         // Fetch and render data
         function fetchData() {
             fetch(url)
                 .then(response => {
+                    // Session expired: go back to the login page instead of showing stale data.
+                    if (response.status === 401) { window.location.href = '/login'; throw new Error('Session expired'); }
                     if (!response.ok) throw new Error('Network error');
                     return response.json();
                 })
                 .then(data => {
-                    setConnectionStatus(true);
+                    setConnectionStatus(true, data.apiOnline);
                     updateStats(data);
+                    checkDeviceAlerts(data.turnstiles);
+                    checkServerAlerts(data.servers);
 
-                    const grid = document.getElementById('turnstile-grid');
-                    grid.innerHTML = '';
-
-                    data.forEach(moli => {
-                        const card = createTurnstileCard(moli);
-                        grid.appendChild(card);
-                    });
+                    const hasGates = data.turnstiles.some(t => Boolean(t.gate));
+                    if (!gridBuilt || (!window._gridHasGates && hasGates)) {
+                        buildGrid(data);
+                        window._gridHasGates = hasGates;
+                    } else {
+                        updateGrid(data);
+                    }
                 })
                 .catch(error => {
                     console.error('Error:', error);
-                    setConnectionStatus(false, 'Connection Error');
+                    setConnectionStatus(false, false, 'Connection Error');
+                })
+                .finally(() => {
+                    setTimeout(fetchData, 1000);
                 });
         }
 
-        // Initial fetch and start polling
+        // Initial fetch (next poll scheduled after each response completes to prevent pile-ups)
         fetchData();
-        setInterval(fetchData, 1000);
     </script>
+    <script>
+        // Ticket search functionality
+        const ticketInput = document.getElementById('ticket-search');
+        const searchBtn = document.getElementById('search-btn');
+        function validateTicket() {
+            const ticketCode = ticketInput.value.trim();
+            if (!ticketCode) return;
+
+            fetch(`/api/ticket`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ticket: ticketCode})
+            })
+            .then(r => {
+                if (r.status === 401) { window.location.href = '/login'; throw new Error('Session expired'); }
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then(data => {
+                showTicketToast(data);
+                if (data.status === 'success') {
+                    flashDeviceCard(data.deviceName || data.device);
+                }
+                ticketInput.value = '';
+                ticketInput.focus();
+            })
+            .catch(err => {
+                showTicketToast({
+                    status: 'error',
+                    message: 'Failed to validate ticket',
+                    deviceName: 'System'
+                });
+            });
+        }
+
+        searchBtn.addEventListener('click', validateTicket);
+        ticketInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') validateTicket();
+        });
+
+        // Toggle search bar
+        document.getElementById('search-toggle').addEventListener('click', function() {
+            const bar = document.getElementById('search-bar');
+            bar.classList.toggle('hidden');
+            if (!bar.classList.contains('hidden')) {
+                document.getElementById('ticket-search').focus();
+            }
+        });
+    </script>
+    <script>
+        // Camera barcode scanner
+        const scanBtn = document.getElementById('scan-btn');
+        const scannerOverlay = document.getElementById('scanner-overlay');
+        const scannerClose = document.getElementById('scanner-close');
+        let html5QrCode = null;
+
+        function stopScanner() {
+            if (html5QrCode && html5QrCode.isScanning) {
+                html5QrCode.stop().then(() => {
+                    html5QrCode.clear();
+                }).catch(() => {});
+            }
+            scannerOverlay.classList.add('hidden');
+        }
+
+        function startScanner() {
+            scannerOverlay.classList.remove('hidden');
+            html5QrCode = new Html5Qrcode('scanner-reader');
+
+            html5QrCode.start(
+                { facingMode: 'environment' },
+                {
+                    fps: 10,
+                    qrbox: { width: 300, height: 150 },
+                    formatsToSupport: [
+                        Html5QrcodeSupportedFormats.CODE_128,
+                        Html5QrcodeSupportedFormats.CODE_39,
+                        Html5QrcodeSupportedFormats.EAN_13,
+                        Html5QrcodeSupportedFormats.EAN_8,
+                        Html5QrcodeSupportedFormats.UPC_A,
+                        Html5QrcodeSupportedFormats.UPC_E,
+                        Html5QrcodeSupportedFormats.QR_CODE,
+                        Html5QrcodeSupportedFormats.CODE_93,
+                        Html5QrcodeSupportedFormats.ITF,
+                    ]
+                },
+                (decodedText) => {
+                    stopScanner();
+                    ticketInput.value = decodedText;
+                    validateTicket();
+                },
+                () => {}
+            ).catch((err) => {
+                stopScanner();
+                showTicketToast({
+                    status: 'error',
+                    message: 'Camera access denied or not available',
+                    deviceName: 'Scanner'
+                });
+            });
+        }
+
+        scanBtn.addEventListener('click', startScanner);
+        scannerClose.addEventListener('click', stopScanner);
+    </script>
+    <script src="{{ url_for('static', filename='js/webauthn.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/push-manager.js') }}"></script>
 </body>
 </html>

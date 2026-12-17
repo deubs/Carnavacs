@@ -1,35 +1,37 @@
-﻿using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.OpenApi;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 
 namespace Carnavacs.Api.Controllers.Helpers
 {
-    internal sealed class BearerSecuritySchemeTransformer(IAuthenticationSchemeProvider authenticationSchemeProvider) : IOpenApiDocumentTransformer
+    /// <summary>Describes the two ways to authenticate in the generated OpenAPI document (Development only).</summary>
+    internal sealed class BearerSecuritySchemeTransformer : IOpenApiDocumentTransformer
     {
-        public async Task TransformAsync(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken cancellationToken)
+        public Task TransformAsync(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken cancellationToken)
         {
-            var authenticationSchemes = await authenticationSchemeProvider.GetAllSchemesAsync();
-            if (authenticationSchemes.Any(authScheme => authScheme.Name == "Bearer"))
+            document.Components ??= new OpenApiComponents();
+            document.Components.SecuritySchemes = new Dictionary<string, IOpenApiSecurityScheme>
             {
-                var requirements = new Dictionary<string, OpenApiSecurityScheme>
+                ["Bearer"] = new OpenApiSecurityScheme
                 {
-                    ["Bearer"] = new OpenApiSecurityScheme
-                    {
-                        Type = SecuritySchemeType.Http,
-                        Scheme = "bearer", // "bearer" refers to the header name here
-                        In = ParameterLocation.Header,
-                        BearerFormat = "Json Web Token"
-                    }
-                };
-                document.Components ??= new OpenApiComponents();
-                document.Components.SecuritySchemes = requirements;
-            }
+                    Type = SecuritySchemeType.Http,
+                    Scheme = "bearer",
+                    In = ParameterLocation.Header,
+                    BearerFormat = "Json Web Token"
+                },
+                [ApiKeyDefaults.Scheme] = new OpenApiSecurityScheme
+                {
+                    Type = SecuritySchemeType.ApiKey,
+                    Name = ApiKeyDefaults.HeaderName,
+                    In = ParameterLocation.Header
+                }
+            };
             document.Info = new()
             {
                 Title = "Carnavacs.API",
                 Version = "v1",
                 Description = "API for Carnaval del Pais"
             };
+            return Task.CompletedTask;
         }
     }
 }

@@ -1,221 +1,154 @@
-﻿using Carnavacs.Api.Domain;
+using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Localization;
-using Microsoft.IdentityModel.Tokens;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Carnavacs.Api.Infrastructure
 {
+    /// <summary>Thrown for every rejected login. The message is safe to show to the caller.</summary>
+    public class LoginFailedException : Exception
+    {
+        public LoginFailedException() : base("Invalid credentials") { }
+    }
+
     public class LoginManager
     {
+        public const int MaxFailedAttempts = 5;
+        public static readonly TimeSpan LockoutWindow = TimeSpan.FromMinutes(10);
+
         private readonly IConfiguration _config;
         private readonly IUnitOfWork _unitOfWork;
         private readonly TokenHandler _tokenHandler;
+        private readonly ILogger<LoginManager> _logger;
+        private readonly HashSet<string> _allowedRoles;
 
-
-        public LoginManager(IConfiguration config, IUnitOfWork unitOfWork, TokenHandler tokenHandler)
+        public LoginManager(IConfiguration config, IUnitOfWork unitOfWork, TokenHandler tokenHandler, ILogger<LoginManager> logger)
         {
             _config = config;
             _unitOfWork = unitOfWork;
             _tokenHandler = tokenHandler;
+            _logger = logger;
+            _allowedRoles = new HashSet<string>(
+                config.GetSection("Auth:AllowedRoles").Get<string[]>() ?? [],
+                StringComparer.OrdinalIgnoreCase);
         }
 
-        public  User Login(LoginModel login)
+        /// <summary>
+        /// Checks username and password and returns a token. Every rejection raises
+        /// <see cref="LoginFailedException"/> with the same message; the reason goes to the log.
+        /// </summary>
+        public async Task<LoginResponse> Login(LoginModel login)
         {
-            return new User { Email = "test@test.com", Name = "Test User" };
+            if (string.IsNullOrWhiteSpace(login.Username) || string.IsNullOrEmpty(login.Password))
+                throw new LoginFailedException();
+
+            var user = await _unitOfWork.Users.GetByUsernameAsync(login.Username);
+            if (user == null)
+            {
+                // Spend the same hashing work as for a real user.
+                HashPassword(login.Password);
+                _logger.LogWarning("Login rejected: unknown or ambiguous user {Username}", login.Username);
+                throw new LoginFailedException();
+            }
+
+            var now = DateTime.Now;
+            if (IsTemporarilyLocked(user, now))
+            {
+                _logger.LogWarning("Login rejected: user {UserId} has too many failed attempts", user.Id);
+                throw new LoginFailedException();
+            }
+
+            if (!PasswordMatches(login.Password, user.Password))
+            {
+                await _unitOfWork.Users.RegisterFailedLoginAsync(user.Id, now, LockoutWindow);
+                _unitOfWork.Commit();
+                _logger.LogWarning("Login rejected: wrong password for user {UserId}", user.Id);
+                throw new LoginFailedException();
+            }
+
+            await AuthorizeAsync(user);
+
+            await _unitOfWork.Users.RegisterSuccessfulLoginAsync(user.Id, now);
+            _unitOfWork.Commit();
+
+            return new LoginResponse
+            {
+                Token = _tokenHandler.BuildToken(user),
+                User = user
+            };
         }
 
-        //public async Task<(LoginResponse? response, string message)> Login(LoginModel login)
-        //{
-        //    try
-        //    {
-        //        var userWithProfile = await _unitOfWork.Users.GetUserByUserAndPassword(login.Username, login.Password);
-        //        if (userWithProfile != null)
-        //        {
-        //            var userModel = new UserModel(userWithProfile);
+        /// <summary>
+        /// Returns the user if the account may use the dashboard right now, without a password.
+        /// Used by the dashboard to re-check an account on passkey login.
+        /// </summary>
+        public async Task<User?> GetAuthorizedUser(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username))
+                return null;
+            var user = await _unitOfWork.Users.GetByUsernameAsync(username);
+            if (user == null)
+                return null;
+            try
+            {
+                await AuthorizeAsync(user);
+                return user;
+            }
+            catch (LoginFailedException)
+            {
+                return null;
+            }
+        }
 
-        //            List<TwoFactorType> availableMethods = userWithProfile.Organization.GetMFaMethods();
+        /// <summary>Account state and role checks shared by password and passkey logins.</summary>
+        private async Task AuthorizeAsync(User user)
+        {
+            if (!user.IsActive)
+            {
+                _logger.LogWarning("Login rejected: user {UserId} is not approved, is locked out or is deleted", user.Id);
+                throw new LoginFailedException();
+            }
 
-        //            TwoFactor mfaSettings = new TwoFactor
-        //            {
-        //                AvailableMethods = availableMethods,
-        //                DefaultMethod = TwoFactorType.FromValue(userWithProfile.Organization.Default2Fa),
-        //                Method = userModel.TwoFactorMethod,
-        //                CodeRequired = userModel.TwoFactorMethod != TwoFactorType.None && !availableMethods.Exists(x => x.Id == TwoFactorType.None.Id),
-        //                Ingore2fa = login.Ingore2fa,
-        //                hasApp = !string.IsNullOrEmpty(userWithProfile.Mfasecret),
-        //                OrganizationLoginMessage = userWithProfile.Organization.TwoFAContactEn
-        //            };
+            user.Roles = (await _unitOfWork.Users.GetRolesByUserIdAsync(user.Id)).ToList();
 
-        //            if (mfaSettings.DefaultMethod == TwoFactorType.App)
-        //                mfaSettings.ActivationDate = userWithProfile.Organization.TwoFaappActivationDate;
-        //            else if (mfaSettings.DefaultMethod == TwoFactorType.Email)
-        //            {
-        //                mfaSettings.ActivationDate = userWithProfile.Organization.TwoFaemailActivationDate;
-        //            }
+            // Usuarios is the membership table of the whole ticketing site, so a valid password
+            // is not enough: the account must hold one of the roles listed in Auth:AllowedRoles.
+            // With no roles configured nobody gets in.
+            if (!user.Roles.Any(_allowedRoles.Contains))
+            {
+                _logger.LogWarning("Login rejected: user {UserId} holds none of the roles in Auth:AllowedRoles ({Configured} configured)",
+                    user.Id, _allowedRoles.Count);
+                throw new LoginFailedException();
+            }
+        }
 
-        //            if (!string.IsNullOrEmpty(login.Force2FaMethod))
-        //            {
-        //                if (!availableMethods.Exists(x => x.Id == login.Force2FaMethod))
-        //                    return (null, "Invalid 2Fa Method");
+        private static bool IsTemporarilyLocked(User user, DateTime now) =>
+            user.FailedPasswordAttemptCount >= MaxFailedAttempts
+            && user.FailedPasswordAttemptWindowStart is DateTime start
+            && now - start < LockoutWindow;
 
-        //                if (login.Force2FaMethod == TwoFactorType.Email.Id)
-        //                {
-        //                    mfaSettings.Method = TwoFactorType.Email;
-        //                    userModel.TwoFactorMethod = TwoFactorType.Email;
-        //                }
-        //            }
+        private bool PasswordMatches(string password, string? storedHash)
+        {
+            var computed = HashPassword(password);
+            if (string.IsNullOrEmpty(storedHash))
+                return false;
+            return CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(computed), Encoding.UTF8.GetBytes(storedHash));
+        }
 
-        //            bool isEmail2FaRequired = !login.Ingore2fa && !userModel.FirstLogin
-        //                    && ((userWithProfile.Mfatype == TwoFactorType.Email.Id || login.Force2FaMethod == TwoFactorType.Email.Id) && availableMethods.Exists(x => x.Id == TwoFactorType.Email.Id));
-        //            if (isEmail2FaRequired)
-        //            {
-        //                if (string.IsNullOrEmpty(login.VerificationCode))
-        //                {
-        //                    userModel.Secret = await _securityManager.Send2FaByEmail(userWithProfile);
-        //                }
-        //                else
-        //                {
-        //                    var generatedCode = contextAccessor.HttpContext.User.FindFirst("Secret").Value;
-        //                    userModel.Secret = generatedCode;
-        //                }
-        //            }
-
-        //            var token = string.Empty;
-        //            var refreshToken = string.Empty;
-        //            int duration = mfaSettings.Validate2fa(userModel, login.VerificationCode);
-        //            token = tokenManager.BuildToken(userModel, login.Password, duration);
-        //            refreshToken = BuildRefreshToken(userModel);
-        //            var setting = _centralManager.Usersetting(1, userModel);
-        //            var appMenus = _centralManager.GetMenusForProfile(userWithProfile);
-        //            var nav = new List<NavigationViewModel>();
-        //            var menu = _mapper.Map(appMenus, nav);
-        //            var tree = _centralManager.RawCollectionToTree(menu).ToList();
-
-        //            _securityManager.Audit(AuditActionsEnum.Login, userWithProfile.Id);
-        //            await _iTSCentralContext.SaveChangesAsync();
-        //            return (new ResponseLogin
-        //            {
-        //                access_token = token,
-        //                user = setting,
-        //                navigation = tree,
-        //                refresh_token = refreshToken,
-        //                TwoFactor = mfaSettings
-        //            }, string.Empty); ;
-        //        }
-        //        else
-        //        {
-        //            throw new Exception(Resource.InvalidUser);
-        //        }
-        //    }
-        //    catch (System.Exception ex)
-        //    {
-        //        throw new Exception(Resource.ErrorGettingUser);
-        //    }
-        //}
-
-        //public String GetClaimValue(String t, String ClaimType)
-        //{
-        //    t = t.Replace("Bearer ", "");
-        //    var mySecret = _config["Jwt:Key"];
-        //    var mySecurityKey = new SymmetricSecurityKey(Encoding.ASCII.GetBytes(mySecret));
-
-        //    var myIssuer = _config["Jwt:Issuer"];
-        //    var myAudience = _config["Jwt:Issuer"];
-
-        //    var tokenHandler = new JwtSecurityTokenHandler();
-
-        //    var x = tokenHandler.ValidateToken(t, new TokenValidationParameters
-        //    {
-        //        ValidateIssuerSigningKey = true,
-        //        ValidateIssuer = true,
-        //        ValidateAudience = true,
-        //        ValidIssuer = myIssuer,
-        //        ValidAudience = myAudience,
-        //        IssuerSigningKey = mySecurityKey
-        //    }, out SecurityToken validatedToken);
-        //    return x.Claims.Where(x => x.Type == ClaimType).First().Value;
-        //}
-
-        //private string BuildRefreshToken(UserModel user)
-        //{
-        //    var refreshTokenClaims = new List<Claim>
-        //    {
-        //        new Claim(JwtRegisteredClaimNames.Sub, user.id.ToString()),
-        //        new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
-        //    };
-
-        //    var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["Jwt:Key"]));
-        //    var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-        //    var refreshToken = new JwtSecurityToken(
-        //        _config["Jwt:Issuer"],
-        //        _config["Jwt:Issuer"],
-        //        refreshTokenClaims,
-        //        expires: DateTime.Now.AddDays(30),
-        //        signingCredentials: creds);
-
-        //    return new JwtSecurityTokenHandler().WriteToken(refreshToken);
-        //}
-
-        //public async Task<(string access_token, string refresh_token)> RenewToken([FromBody] RefreshTokenRequest tokenRequest)
-        //{
-        //    var tokenHandler = new Intechsol.Elysium.Common.TokenHandler();
-        //    try
-        //    {
-        //        var validatedToken = ValidateRefreshToken(tokenRequest.RefreshToken);
-        //        if (validatedToken == null)
-        //            return (null, null);
-
-        //        var userName = validatedToken.Claims.Where(x => x.Type == "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name").FirstOrDefault().Value;
-
-        //        var user = _securityManager.GetUserByUsername(userName);
-        //        var userModel = new UserModel(user);
-
-        //        if (user != null)
-        //        {
-        //            var newAccessToken = tokenHandler.BuildToken(userModel);
-        //            var newRefreshToken = BuildRefreshToken(userModel);
-
-        //            return (newAccessToken, newRefreshToken);
-        //        }
-
-        //        return (null, null);
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        return (null, null);
-        //    }
-        //}
-
-        //private ClaimsPrincipal ValidateRefreshToken(string refreshToken)
-        //{
-        //    var tokenHandler = new JwtSecurityTokenHandler();
-        //    var key = Encoding.ASCII.GetBytes(_config["Jwt:Key"]);
-
-        //    try
-        //    {
-        //        var principal = tokenHandler.ValidateToken(refreshToken, new TokenValidationParameters
-        //        {
-        //            ValidateIssuerSigningKey = true,
-        //            IssuerSigningKey = new SymmetricSecurityKey(key),
-        //            ValidateIssuer = true,
-        //            ValidateAudience = true,
-        //        }, out SecurityToken validatedToken);
-
-        //        return principal;
-        //    }
-        //    catch
-        //    {
-        //        return null;
-        //    }
-        //}
-
-
+        // Legacy ASP.NET Membership format: base64(HMAC-SHA1(validationKey, UTF-16LE(password))).
+        private string HashPassword(string password)
+        {
+            var validationKey = _config["Membership:ValidationKey"]!;
+            using var hmac = new HMACSHA1(Convert.FromHexString(validationKey));
+            return Convert.ToBase64String(hmac.ComputeHash(Encoding.Unicode.GetBytes(password)));
+        }
     }
 
+    public class LoginResponse
+    {
+        public string Token { get; set; } = string.Empty;
+        public User User { get; set; } = null!;
+    }
 }

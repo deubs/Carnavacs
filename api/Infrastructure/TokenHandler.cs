@@ -1,4 +1,4 @@
-﻿using Carnavacs.Api.Domain.Entities;
+using Carnavacs.Api.Domain.Entities;
 using Microsoft.IdentityModel.Tokens;
 using System.Collections.Specialized;
 using System.IdentityModel.Tokens.Jwt;
@@ -15,7 +15,7 @@ namespace Carnavacs.Api.Infrastructure
             _config = config;
         }
 
-        public string BuildToken(User user, int validMinutes = 60 * 24 * 7)
+        public string BuildToken(User user, int validMinutes = 60 * 12)
         {
             var secretKey = _config["Jwt:Key"];
             var issuer = _config["Jwt:Issuer"];
@@ -23,7 +23,7 @@ namespace Carnavacs.Api.Infrastructure
             claims.Add(new Claim(JwtRegisteredClaimNames.NameId, user.Id.ToString()));
             claims.Add(new Claim(JwtRegisteredClaimNames.UniqueName, user.UserName));
             claims.Add(new Claim(JwtRegisteredClaimNames.Sub, user.Name));
-            claims.Add(new Claim(JwtRegisteredClaimNames.Email, user.Email));
+            claims.Add(new Claim(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty));
             claims.Add(new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()));
 
 
@@ -41,7 +41,7 @@ namespace Carnavacs.Api.Infrastructure
                 issuer,
                 issuer,
                 claims,
-               expires: DateTime.Now.AddMinutes(validMinutes),
+               expires: DateTime.UtcNow.AddMinutes(validMinutes),
                signingCredentials: creds);
 
             return new JwtSecurityTokenHandler().WriteToken(token);
@@ -59,7 +59,7 @@ namespace Carnavacs.Api.Infrastructure
             token = token.Replace("Bearer ", "");
             var secretKey = _config["Jwt:Key"];
             var issuer = _config["Jwt:Issuer"];
-            var mySecurityKey = new SymmetricSecurityKey(Encoding.ASCII.GetBytes(secretKey));
+            var mySecurityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
 
             var myIssuer = issuer;
             var myAudience = issuer;

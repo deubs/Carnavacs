@@ -1,0 +1,106 @@
+{
+  "turnstiles": [
+    {
+      "name": "tango01",
+      "ip": "192.168.40.201"
+    },
+    {
+      "name": "tango02",
+      "ip": "192.168.40.202"
+    },
+    {
+      "name": "tango03",
+      "ip": "192.168.40.203"
+    },
+    {
+      "name": "tango04",
+      "ip": "192.168.40.204"
+    },
+    {
+      "name": "tango05",
+      "ip": "192.168.40.205"
+    },
+    {
+      "name": "tango06",
+      "ip": "192.168.40.206"
+    },
+    {
+      "name": "tango07",
+      "ip": "192.168.40.207"
+    },
+    {
+      "name": "tango08",
+      "ip": "192.168.40.208"
+    },
+    {
+      "name": "tango09",
+      "ip": "192.168.40.209"
+    },
+    {
+      "name": "tango10",
+      "ip": "192.168.40.210"
+    },
+    {
+      "name": "tango11",
+      "ip": "192.168.40.211"
+    },
+    {
+      "name": "tango12",
+      "ip": "192.168.40.212"
+    },
+    {
+      "name": "tango13",
+      "ip": "192.168.40.213"
+    },
+    {
+      "name": "raspibalizaproveedores",
+      "ip": "192.168.40.214"
+    },
+    {
+      "name": "tango15",
+      "ip": "192.168.40.215"
+    },
+    {
+      "name": "raspi16",
+      "ip": "192.168.40.216"
+    },
+    {
+      "name": "raspi17",
+      "ip": "192.168.40.217"
+    },
+    {
+      "name": "tango18",
+      "ip": "192.168.40.218"
+    },
+    {
+      "name": "tango19",
+      "ip": "192.168.40.219"
+    },
+    {
+      "name": "tango20",
+      "ip": "192.168.40.220"
+    },
+    {
+      "name": "vehiculos",
+      "ip": "192.168.40.221"
+    },
+    {
+      "name": "baliza-disca",
+      "ip": "192.168.40.222"
+    }
+  ],
+  "servers": [
+    {
+      "name": "API (VIP)",
+      "ip": "192.168.40.110",
+      "url": "http://192.168.40.110/api/health",
+      "api_key": true
+    },
+    {
+      "name": "API (cluster)",
+      "ip": "api-internal",
+      "url": "http://api-internal.carnaval.svc/api/health",
+      "api_key": true
+    }
+  ]
+}

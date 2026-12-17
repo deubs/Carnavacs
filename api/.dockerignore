@@ -1,0 +1,15 @@
+# Never send secrets or build output into the image build.
+appsettings.json
+appsettings.*.json
+!appsettings.json.sample
+*.http
+bin/
+obj/
+deploy/
+Docs/
+Scripts/
+.claude/
+**/*~
+**/*.un~
+Dockerfile
+.dockerignore

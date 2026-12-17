@@ -30,6 +30,7 @@
 #
 #--------------------------------------
 import platform
+from lcd_text import to_lcd
 try:
     import smbus2 as smbus
 except ImportError:
@@ -95,7 +96,6 @@ class LCD(object):
             self.lcd_toggle_enable(bits_low, addr)
         except Exception as e:
             print(e)
-            self.initDisplay(addr)
 
 
     def lcd_toggle_enable(self, bits, addr):
@@ -113,7 +113,7 @@ class LCD(object):
 
     def lcd_string(self, message, line, addr):
         # Send string to display
-        message = message.ljust(LCD_WIDTH," ")
+        message = to_lcd(message, LCD_WIDTH)
         self.lcd_byte(line, LCD_CMD, addr)
         for i in range(LCD_WIDTH):
             self.lcd_byte(ord(message[i]), LCD_CHR, addr)

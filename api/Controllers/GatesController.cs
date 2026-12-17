@@ -1,10 +1,8 @@
-﻿using Carnavacs.Api.Controllers.Helpers;
+using Carnavacs.Api.Controllers.Helpers;
 using Carnavacs.Api.Domain;
 using Carnavacs.Api.Domain.Entities;
 using Carnavacs.Api.Infrastructure.Interfaces;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 
 namespace Carnavacs.Api.Controllers
@@ -37,16 +35,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data.ToList();
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting all gates");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting all Gates");
             }
 
@@ -67,16 +59,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data.ToList();
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting all gates");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting all Gates");
             }
 
@@ -95,16 +81,10 @@ namespace Carnavacs.Api.Controllers
                 apiResponse.Success = true;
                 apiResponse.Result = data;
             }
-            catch (SqlException ex)
-            {
-                apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
-                _logger.LogError(ex, "Error getting Gate by id");
-            }
             catch (Exception ex)
             {
                 apiResponse.Success = false;
-                apiResponse.Message = ex.Message;
+                apiResponse.Message = "Unexpected error";
                 _logger.LogError(ex, "Error getting Gate by id");
             }
 

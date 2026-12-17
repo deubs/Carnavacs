@@ -2,14 +2,14 @@
 {
     public class Venta
     {
-        public string _nombre { get; set; }
+        public string? _nombre { get; set; }
         public int Id { get; set; }
 
         public int EventoFk { get; set; }
         public string Nombre { 
             get
             {
-                return _nombre.ToUpper();
+                return (_nombre ?? "").ToUpperInvariant();
             }
             set
             {

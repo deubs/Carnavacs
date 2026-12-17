@@ -1,39 +1,32 @@
 #!/usr/bin/python
 #--------------------------------------
-#  checklan.py 
+#  checklan.py
 #  Author: Emiliano Melchiori
 #  Date: 12/12/2024
 
 import socket
-import uuid 
-# printing the value of unique MAC
-# address using uuid and getnode() function 
+import uuid
 
-target = "192.168.40.100"
+from device_config import LAN_CHECK_HOST, LAN_CHECK_PORT
+
+target = LAN_CHECK_HOST
+port = LAN_CHECK_PORT
 timeout = 10
-hexMAX =  hex(uuid.getnode())
-print(hexMAX)
-print(uuid.getnode())
+hexMAX = hex(uuid.getnode())
+ipADDRESS = 'unknown'
 
-#s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
 def checkLAN(trgt: str, tout: int):
+    """Open a TCP connection to trgt on the API port. Returns (reachable, local_ip)."""
+    global ipADDRESS
     try:
-        s = socket.create_connection((trgt, 80), tout)
-        ipaddr = s.getsockname()[0]
-        global ipADDRESS
-        ipADDRESS = ipaddr
-        print(s)
-        host = socket.gethostname()
-        print ("MyIP:", ipaddr, " TargetIP:", trgt, " MyHost:", host)
-    except OSError as e:
-        print (e.strerror)
-        print ("Connection failed: %s\n" % e.errno)
-        return False, ipADDRESS
-    finally:        
-        s.close()
+        with socket.create_connection((trgt, port), tout) as s:
+            ipADDRESS = s.getsockname()[0]
         return True, ipADDRESS
+    except OSError as e:
+        print(f"LAN check to {trgt} failed: {e}")
+        return False, ipADDRESS
 
-lancheck = checkLAN(target, timeout)
-print("LAN IS OK: " + str(lancheck))
-print(ipADDRESS)
+
+if __name__ == '__main__':
+    print("LAN IS OK:", checkLAN(target, timeout))

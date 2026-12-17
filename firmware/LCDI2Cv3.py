@@ -30,6 +30,7 @@
 #
 #--------------------------------------
 import platform
+from lcd_text import to_lcd
 try:
     import smbus2 as smbus
 except ImportError:
@@ -124,7 +125,7 @@ class LCD(object):
     def lcd_string(self, message, line):
         # Send string to display
         try:
-            message = message.ljust(LCD_WIDTH," ")
+            message = to_lcd(message, LCD_WIDTH)
             self.lcd_byte(line, LCD_CMD)
             for i in range(LCD_WIDTH):
                 self.lcd_byte(ord(message[i]),LCD_CHR)

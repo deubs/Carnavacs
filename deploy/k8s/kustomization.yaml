@@ -1,0 +1,20 @@
+# Apply with:  kubectl apply -k deploy/k8s   (after the secrets exist, see README.md)
+# metallb-pool.yaml is applied separately, once MetalLB is installed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: carnaval
+resources:
+  - namespace.yaml
+  - api.yaml
+  - dashboard.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: dashboard-nginx
+    files: [nginx.conf]
+  - name: dashboard-site
+    files: [site.json]
+images:
+  - name: carnaval-api
+    newTag: local
+  - name: carnaval-dashboard
+    newTag: local

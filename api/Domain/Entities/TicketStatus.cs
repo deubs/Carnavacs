@@ -44,12 +44,12 @@ namespace Carnavacs.Api.Domain.Entities
             return this.Id;
         }
 
-        public static bool operator ==(TicketStatus e1, TicketStatus e2)
+        public static bool operator ==(TicketStatus? e1, TicketStatus? e2)
         {
-            return Object.ReferenceEquals(e1, e2) || e1.Equals(e2);
+            return Object.ReferenceEquals(e1, e2) || (e1 is not null && e1.Equals(e2));
         }
 
-        public static bool operator !=(TicketStatus e1, TicketStatus e2)
+        public static bool operator !=(TicketStatus? e1, TicketStatus? e2)
         {
             return !(e1 == e2);
         }

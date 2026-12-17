@@ -31,11 +31,25 @@ namespace Carnavacs.Api.Infrastructure
 
         public async Task<IReadOnlyList<AccessDevice>> GetAllDevicesAsync()
         {
+            var eventRepo = new EventRepository(Transaction);
+            var currentEvent = await eventRepo.GetCurrentAsync();
+            if (currentEvent == null)
+                return new List<AccessDevice>();
 
-            string query = @"select DISTINCT ad.* from [dbo].[AccesosDispositivos] ad INNER JOIN QREntradasLecturas l  ON l.AccesoDispositivoFk = ad.Id
-                             WHERE l.QREntradaFk>=414647 and PuertaIngresoId is not null order by ad.nroserie";
+            string query = @"
+                SELECT DISTINCT ad.*
+                FROM [dbo].[AccesosDispositivos] ad
+                INNER JOIN QREntradasLecturas l ON l.AccesoDispositivoFk = ad.Id
+                WHERE l.Fecha >= @fechaInicio
+                  AND l.Fecha <= @fechaFin
+                  AND l.EstadoQrFk = 5
+                  AND ad.PuertaIngresoId IS NOT NULL
+                ORDER BY ad.nroserie";
 
-            var devices = await Connection.QueryAsync<AccessDevice>(query,null, Transaction);
+            var devices = await Connection.QueryAsync<AccessDevice>(
+                query,
+                new { fechaInicio = currentEvent.Fecha.Subtract(TimeSpan.FromMinutes(600)), fechaFin = currentEvent.FechaFin },
+                Transaction);
             return devices.ToList();
         }
 
@@ -68,8 +82,8 @@ namespace Carnavacs.Api.Infrastructure
 
         internal async Task<AccessDevice> GetDeviceAsync(string deviceId)
         {
-            string query = "SELECT * FROM [AccesosDispositivos] WHERE NroSerie=@deviceId";
-            AccessDevice device = await Connection.QuerySingleOrDefaultAsync<AccessDevice>(query, new { deviceId }, Transaction);
+            string query = "SELECT TOP 1 * FROM [AccesosDispositivos] WHERE NroSerie=@deviceId ORDER BY Id";
+            AccessDevice? device = await Connection.QueryFirstOrDefaultAsync<AccessDevice>(query, new { deviceId }, Transaction);
             
             if (device == null)
             {
@@ -95,16 +109,17 @@ namespace Carnavacs.Api.Infrastructure
         internal async Task<int> LogEntryAsync(TicketLog log)
         {
 
-            string insertQuery = @"INSERT INTO dbo.[QREntradasLecturas] (QrEntradaFk, Fecha, EstadoQrFk, AccesoDispositivoFk, QuentroCode, TicketType)
+            string insertQuery = @"INSERT INTO dbo.[QREntradasLecturas] (QrEntradaFk, Fecha, EstadoQrFk, AccesoDispositivoFk, QuentroCode, TicketType, RequestId)
                         OUTPUT INSERTED.[Id]
-                        VALUES(@qrId, @dt, @ticketStatusId, @deviceId, @quentroCode, @ticketType);";
+                        VALUES(@qrId, @dt, @ticketStatusId, @deviceId, @quentroCode, @ticketType, @requestId);";
             return await Connection.QuerySingleAsync<int>(insertQuery, new {
                 qrId = log.QrEntradaFk,
                 dt = log.Fecha,
                 ticketStatusId = log.EstadoQrFk,
                 deviceId = log.AccesoDispositivoFk,
                 quentroCode = log.QuentroCode,
-                ticketType = log.TicketType}, Transaction);
+                ticketType = log.TicketType,
+                requestId = log.RequestId}, Transaction);
 
         }
     }
